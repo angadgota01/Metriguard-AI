@@ -1,7 +1,7 @@
 # ---- Secrets: NEVER COMMIT ----
 .env
 .env.local
-.streamlit/secrets.toml
+data/.session_secret
 *.pem
 *.key
 
@@ -15,7 +15,7 @@ __pycache__/
 *.so
 .Python
 build/
-dist/
+/dist/
 *.egg-info/
 .eggs/
 .pytest_cache/
@@ -49,3 +49,9 @@ context/
 
 # Dataset
 legal_metrology_dataset/
+
+# ---- Web client ----
+web/node_modules/
+web/dist/
+web/*.tsbuildinfo
+web/node_modules/.tmp/

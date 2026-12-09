@@ -48,6 +48,21 @@ def demo_data_exists() -> bool:
         return row is not None
 
 
+def _seed_engine(build_engine):
+    """Online engine for demo data; local only when explicitly allowed (tests)."""
+    import os
+
+    from ..perception.gemini_engine import gemini_configured, groq_configured
+
+    if gemini_configured():
+        return build_engine("gemini")
+    if groq_configured():
+        return build_engine("groq")
+    if os.environ.get("ALLOW_LOCAL_ENGINES", "").lower() in ("1", "true", "yes"):
+        return build_engine()
+    raise RuntimeError("No online model configured (GEMINI_API_KEY / GROQ_API_KEY).")
+
+
 def seed_demo_data(*, force: bool = False, history_per_scenario: int = 3) -> int:
     """Seed demonstration inspections. Returns the number created."""
     if not force and demo_data_exists():
@@ -57,7 +72,7 @@ def seed_demo_data(*, force: bool = False, history_per_scenario: int = 3) -> int
     from ..perception.ocr_engine import build_engine
 
     try:
-        engine = build_engine()
+        engine = _seed_engine(build_engine)
     except RuntimeError:
         logger.exception("Cannot seed demo data without an OCR engine")
         return 0
@@ -213,6 +228,11 @@ def clear_demo_data() -> int:
                 select(Inspection).where(Inspection.is_demo.is_(True))
             ).scalars()
         )
+        for row in rows:
+            # Violations reference checks and OCR rows that are their siblings
+            # under the inspection; remove them first (see delete_inspection).
+            row.violations.clear()
+        session.flush()
         for row in rows:
             session.delete(row)
         return len(rows)

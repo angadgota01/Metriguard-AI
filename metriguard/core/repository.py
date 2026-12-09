@@ -486,6 +486,11 @@ def delete_inspection(inspection_id: int, *, username: str) -> None:
         if inspection is None:
             return
         reference = inspection.reference
+        # Violations (and their evidence) reference compliance checks, OCR
+        # results and images, but are siblings of them under the inspection,
+        # so the unit of work cannot order the cascade. Remove them first.
+        inspection.violations.clear()  # delete-orphan removes them
+        session.flush()
         session.delete(inspection)
         audit(
             session, action="INSPECTION_DELETED", username=username,

@@ -1,23 +1,24 @@
-# ⚖️ MetriGuard AI
+# MetriGuard AI
 
 ### Legal Metrology Compliance Inspector — automated screening of packaged commodity labels under the Legal Metrology (Packaged Commodities) Rules, 2011
 
 > **AI reads the package. The rule engine checks it. Evidence explains the finding. The inspector decides. The system writes the report.**
 
 [![Python 3.14](https://img.shields.io/badge/python-3.14-blue.svg)](https://www.python.org/downloads/)
-[![Streamlit](https://img.shields.io/badge/streamlit-1.63-FF4B4B.svg)](https://streamlit.io)
-[![Tests](https://img.shields.io/badge/tests-233%20passing-2F6F4E.svg)](#12-testing)
+[![FastAPI](https://img.shields.io/badge/api-FastAPI-123b63.svg)](https://fastapi.tiangolo.com)
+[![React](https://img.shields.io/badge/client-React%2019%20%2B%20TypeScript-123b63.svg)](web/)
+[![Tests](https://img.shields.io/badge/tests-228%20passing-2F6F4E.svg)](#12-testing)
 [![Licence](https://img.shields.io/badge/licence-MIT-informational.svg)](LICENSE)
 
 ---
 
 ## Table of contents
 
-0. [What's new: field-ready upgrade](#-whats-new-field-ready-upgrade)
+0. [What's new](#whats-new)
 
 1. [The problem](#1-the-problem)
 2. [The solution](#2-the-solution)
-3. [Quick start (60 seconds)](#3-quick-start-60-seconds)
+3. [Quick start](#3-quick-start)
 4. [Full local setup](#4-full-local-setup)
 5. [How to use it — live inspection](#5-how-to-use-it--live-inspection)
 6. [How to use it — the five demo scenarios](#6-how-to-use-it--the-five-demo-scenarios)
@@ -25,7 +26,7 @@
 8. [How everything works](#8-how-everything-works)
 9. [The legal rule engine](#9-the-legal-rule-engine)
 10. [The evidence chain](#10-the-evidence-chain)
-11. [Deploying to Streamlit Community Cloud](#11-deploying-to-streamlit-community-cloud)
+11. [Deployment](#11-deployment)
 12. [Testing](#12-testing)
 13. [Project structure](#13-project-structure)
 14. [Technology choices and why](#14-technology-choices-and-why)
@@ -36,18 +37,43 @@
 
 ---
 
-## ✨ What's new: field-ready upgrade
+## What's new
+
+### Web application: FastAPI + React
+
+The Streamlit interface has been replaced by a two-tier web application:
+
+- **`metriguard/api/`** — a FastAPI REST service over the unchanged inspection engine,
+  with signed HTTP-only session cookies, role-based permission checks on every
+  endpoint, upload validation by content, and interactive API documentation at
+  `/api/docs`.
+- **`web/`** — a React 19 + TypeScript client (Vite, Tailwind CSS, TanStack Query,
+  Recharts) with an institutional visual design: no emojis, a consistent icon set,
+  status colours that always carry a text label, and tabular figures throughout.
+
+The compiled client is served by the API process itself, so production is still one
+process on one port.
+
+New in the interface:
+
+| Feature | What it does |
+| --- | --- |
+| **OCR evidence viewer** | Every recognised line is drawn on the photograph; hovering a line highlights its box. Raw readings are shown beside their domain repairs. |
+| **Remediation planner** | Tick findings to re-score live, see per-finding point gains, and download a drafted compliant declaration block. Works for any recorded inspection, not only fresh ones. |
+| **Findings queue** | Filter by status and severity, read the evidence chain, attach field photographs and record decisions, all on one screen. |
+| **Analytics** | Ninety-day activity, indicator components, a severity × requirement-category heat table and per-rule pass rates. |
+| **Administration** | Users, the audit trail, the role-permission matrix, demonstration data controls and runtime configuration. |
+
+### Field-ready engine upgrade
 
 | Feature | What it does | Where |
 | --- | --- | --- |
-| 🩹 **Domain OCR repair** | A noisy-channel corrector restricted to the closed vocabulary of Legal Metrology declarations. It fixes OCR slips such as `Net Quantiw` → `Net Quantity` and `(inclusive ₹fall taxes)` → `(inclusive of all taxes)`, using a weighted edit distance where known glyph confusions (`o↔₹`, `l↔I↔\|`, `w↔ty`, `d↔ri`) are cheap. Brand names, addresses and numbers are never rewritten, and the raw reading is kept for audit. This alone moved demos 1 and 5 from a false *Non-compliant* to the correct *Compliant*. | `metriguard/perception/ocr_correction.py` |
-| 🛡️ **Reliability gate** | Scores how much of the OCR output reads as plausible label text. Below the threshold (`OCR_PLAUSIBILITY_MIN`, default 45%), no finding of non-compliance is asserted: failures become review items and the verdict is **Inconclusive, re-photograph**. An unreadable photo is never evidence that a declaration is absent. | `metriguard/pipeline.py` |
-| 🗂️ **Real-products dataset** | `import_json_front.py` / `import_json_back.py` download about 200 real photographs of Indian packaged products, with crowd-sourced ground truth, from Open Food Facts at full resolution. Any of them can be loaded into a live inspection, and the result is checked against the ground truth. | *New Inspection → Real products dataset* |
-| 🧪 **Field benchmark** | Runs the live pipeline over the whole dataset and reports readability, brand recall, net-quantity accuracy, reliability-gate behaviour and panel coverage. It includes an **A/B comparison of OCR engines** and a product gallery. Results are cached incrementally by image hash. | *Intelligence → Field Benchmark*, `scripts/run_benchmark.py` |
-| 🛰️ **Pluggable OCR engines** | The custom MLP engine stays the default (offline, trained from scratch). RapidOCR (PP-OCR) is an optional extra that is far more robust on real phone photos. You choose per inspection; the rule engine is identical either way. | `metriguard/perception/ocr_engine.py`, `requirements-extras.txt` |
-| 🛠️ **Fix-it simulator** | Tick the findings a manufacturer would fix to see the re-computed score and verdict, per-finding point gains, and suggested corrective wording. It also auto-drafts a compliant declaration block (PNG/TXT), computing the **unit sale price** from the detected MRP and quantity. | *New Inspection → Fix-it Simulator* |
-| 📡 **Risk radar** | Risk-based inspection targeting. Manufacturers are ranked by compliance gap, severity, repeat breaches of the same rule and recency, with an explainable "why" for each entity and a priority queue. | *Intelligence → Risk Radar* |
-| 🎨 **New interface** | Landing page with one-click role access, a dark institutional sidebar, score-ring verdicts, a live pipeline stepper, panel-coverage and reliability insight cards, and a refreshed visual system. | `metriguard/ui/` |
+| **Domain OCR repair** | A noisy-channel corrector restricted to the closed vocabulary of Legal Metrology declarations. It fixes OCR slips such as `Net Quantiw` → `Net Quantity` and `(inclusive ₹fall taxes)` → `(inclusive of all taxes)`, using a weighted edit distance where known glyph confusions (`o↔₹`, `l↔I↔\|`, `w↔ty`, `d↔ri`) are cheap. Brand names, addresses and numbers are never rewritten, and the raw reading is kept for audit. | `metriguard/perception/ocr_correction.py` |
+| **Reliability gate** | Scores how much of the OCR output reads as plausible label text. Below the threshold (`OCR_PLAUSIBILITY_MIN`, default 45%), no finding of non-compliance is asserted: failures become review items and the verdict is **Inconclusive, re-photograph**. | `metriguard/pipeline.py` |
+| **Real-products dataset** | `import_json_front.py` / `import_json_back.py` download about 200 real photographs of Indian packaged products, with crowd-sourced ground truth, from Open Food Facts. Any of them can be loaded into a live inspection. | *New inspection → Real products* |
+| **Field benchmark** | Runs the live pipeline over the whole dataset and reports readability, brand recall, net-quantity accuracy and reliability-gate behaviour, with an A/B comparison of OCR engines. | *Field benchmark*, `scripts/run_benchmark.py` |
+| **Pluggable OCR engines** | The custom MLP engine stays the default (offline, trained from scratch). RapidOCR (PP-OCR) is an optional extra that is far more robust on real phone photos. | `metriguard/perception/ocr_engine.py`, `requirements-extras.txt` |
+| **Risk-based targeting** | Manufacturers ranked by compliance gap, severity, repeat breaches and recency, with an explanation for each entity and a priority queue. | *Risk targeting* |
 
 ---
 
@@ -86,7 +112,9 @@ officer decide.
 
 ---
 
-## 3. Quick start (60 seconds)
+## 3. Quick start
+
+Requires Python 3.14 and Node.js 20 or later.
 
 ```bash
 git clone https://github.com/angadgota01/Metriguard-AI.git
@@ -94,22 +122,37 @@ cd Metriguard-AI
 
 python3.14 -m venv venv           # or: uv venv --python 3.14 venv
 source venv/bin/activate          # Windows: venv\Scripts\activate
-
 pip install -r requirements.txt
-streamlit run app.py
+
+cd web && npm install && npm run build && cd ..   # compile the client once
+
+python -m metriguard.api                          # http://127.0.0.1:8000
 ```
 
-Open <http://localhost:8501> and click **🧑‍💼 Inspector** under *One-click demo access*.
-Then go to **🔍 New Inspection → 🎬 Demonstration scenarios**, load **Demo 2: Missing
-mandatory declarations**, and press **▶ Analyse**. Afterwards, open the **🛠️ Fix-it
-Simulator** tab.
+On Windows, `start.bat` does the client build (when needed) and starts the server.
 
-You will see live OCR, extracted declarations, the rules that applied, the findings
-raised, and an evidence crop for each one, in about half a second.
+Open <http://127.0.0.1:8000> and choose **Inspector** under *Demonstration accounts*.
+Then go to **New inspection → Demo scenarios**, load **Missing mandatory
+declarations**, and press **Run analysis**. On the result, open the **Remediation**
+and **OCR evidence** tabs.
 
 > **No API key or pretrained external models required.** Both the character OCR model
 > and the field-retrieval model are custom-trained locally from scratch and run
 > completely offline.
+
+### Recommended: Gemini vision
+
+Put a Gemini API key in `.env` (get one at <https://aistudio.google.com/apikey>):
+
+```
+GEMINI_API_KEY=your-key
+MODEL=gemini-3.5-flash-lite
+```
+
+Restart the server. Gemini becomes the default reading engine: it transcribes
+every line with its position on the photograph and reads the declaration
+fields directly. A field is accepted only if it also appears in Gemini's own
+transcription, and compliance is still decided by the rule engine.
 
 ### Optional: real products, second OCR engine, field benchmark
 
@@ -121,12 +164,12 @@ pip install --no-deps -r requirements-extras.txt
 python import_json_front.py
 python import_json_back.py
 
-# Pre-compute the field benchmark for both engines (or run it from the UI)
+# Pre-compute the field benchmark for both engines
 python scripts/run_benchmark.py --engine custom --engine rapidocr
 ```
 
-Then open **Intelligence → 🧪 Field Benchmark**, or load any real product from
-**New Inspection → 🗂️ Real products dataset**.
+Then open **Field benchmark**, or load any real product from
+**New inspection → Real products**.
 
 ---
 
@@ -138,7 +181,7 @@ Then open **Intelligence → 🧪 Field Benchmark**, or load any real product fr
 | --- | --- |
 | **Python 3.14** | Non-negotiable. Verify with `python3.14 --version`. |
 | ~600 MB disk | Mostly OCR models (~32 MB) and scientific wheels. |
-| System packages | Only `libgl1` and `libglib2.0-0` (listed in `packages.txt`, installed automatically on Streamlit Cloud). Most Linux desktops already have them; macOS and Windows need nothing. No Tesseract, no CUDA. |
+| System packages | Only `libgl1` and `libglib2.0-0` (listed in `packages.txt`). Most Linux desktops already have them; macOS and Windows need nothing. No Tesseract, no CUDA. |
 
 ### Step by step
 
@@ -163,8 +206,21 @@ cp .env.example .env
 #    edit .env and set PROVIDER=gemini plus GEMINI_API_KEY=...
 #    leave PROVIDER=none to run entirely offline
 
-# 6. Run
-streamlit run app.py
+# 6. Build the web client (Node.js 20+)
+cd web && npm install && npm run build && cd ..
+
+# 7. Run
+python -m metriguard.api            # --host 0.0.0.0 --port 8000 --reload are available
+```
+
+### Developing the client
+
+Run the API and the Vite dev server side by side; Vite proxies `/api` to port 8000
+and reloads the browser on every change:
+
+```bash
+python -m metriguard.api --reload   # terminal 1
+cd web && npm run dev               # terminal 2 → http://localhost:5173
 ```
 
 On first launch the application will:
@@ -175,7 +231,7 @@ On first launch the application will:
 4. run the five demo scenarios **through the real pipeline** and store the results
    (this takes about 5 seconds and is why the dashboard is populated immediately).
 
-### ⚠️ If your venv picks up the wrong packages
+### If your venv picks up the wrong packages
 
 If `pip install` succeeds but imports fail with `ModuleNotFoundError` for a package
 you just installed, check for a global `PYTHONPATH`:
@@ -188,23 +244,19 @@ If it points at another Python's `site-packages` (a common Homebrew setup), it w
 shadow your virtual environment. Run commands with it cleared:
 
 ```bash
-env -u PYTHONPATH streamlit run app.py
+env -u PYTHONPATH python -m metriguard.api
 ```
 
 …or remove the `export PYTHONPATH=...` line from your `~/.zshrc` / `~/.bashrc`.
 
-### ⚠️ `ImportError: libGL.so.1` on Linux
+### `ImportError: libGL.so.1` on Linux
 
 The OpenCV build that `rapidocr` requires links system graphics libraries. On a
-slim Linux container (including Streamlit Cloud) install them:
+slim Linux container install them:
 
 ```bash
 sudo apt-get install -y libgl1 libglib2.0-0
 ```
-
-On Streamlit Cloud this is automatic — `packages.txt` in the repository root does it
-for you. If you ever see this error there, confirm `packages.txt` is present and
-reboot the app from **Manage app → Reboot**.
 
 Never pin `opencv-python` *and* `opencv-python-headless` together: both install into
 the same `cv2/` directory and whichever lands last wins, which is exactly how this
@@ -225,87 +277,67 @@ These are published deliberately: the deployed instance holds only synthetic dat
 
 ## 5. How to use it — live inspection
 
-### Step 1 · Choose your images
+### Step 1 · Add photographs
 
-Go to **🔍 New Inspection**. There are three ways to get images in:
+Go to **New inspection**. There are four photo sources:
 
-#### 📤 Upload images
-Drag in one or more photographs (JPG, PNG, WEBP, BMP — max 10 MB each). Assign each
-one to the face of the package it shows. The category matters: images marked
-**Front** or **MRP close-up** are treated as the principal display panel for the
-placement check under Rule 8(1).
+- **Upload** — drag in photographs (JPG, PNG, WebP, BMP; up to 8 images, 10 MB each).
+  Files are validated by content, not by name.
+- **Camera** — photograph the package with the device camera. Each capture is added to
+  the staged set. Camera access needs HTTPS or localhost.
+- **Demo scenarios** — five prepared scenarios; see [section 6](#6-how-to-use-it--the-five-demo-scenarios).
+- **Real products** — search and add photographs from the Open Food Facts dataset.
 
-#### 📸 Take a photo *(live capture)*
-Photograph the package directly with your device camera — phone, laptop or webcam.
-Choose what the photo shows, then **➕ Add this photo**. Take another for the next
-face; captures accumulate into the same inspection. Duplicates are detected by
-content hash and skipped.
+Assign each staged photograph to the panel it shows. Photographs marked **Front** or
+**MRP close-up** are treated as the principal display panel for the placement check
+under Rule 8(1); a warning appears if none is.
 
-> Camera capture needs a secure context. It works on the **deployed HTTPS app** and on
-> **localhost**, but browsers block it over plain HTTP on a remote host.
+### Step 2 · Particulars and options
 
-#### 🎬 Demonstration scenarios
-Five prepared scenarios — see [section 6](#6-how-to-use-it--the-five-demo-scenarios).
+- **Location and remarks** appear in the report.
+- **OCR engine** — the custom MLP (default) or RapidOCR when installed.
+- **Extraction assist model** — optional, off by default. It may only propose values
+  that appear verbatim in the OCR text and never decides compliance.
+- **Physical calibration (Rule 7)** — a photograph has no physical scale, so without
+  calibration the font-size check returns *field verification required*. Supply the
+  package dimensions and the form shows, live, the principal display panel area and
+  the Table I minimum character height that will apply.
 
-All staged images appear in a strip below with a **Remove** button each. If none is
-marked *Front*, you get a warning explaining what that costs you.
+### Step 3 · Run the analysis
 
-### Step 2 · Set analysis options
-
-**Inspection particulars** — location/premises and your remarks. Both appear in the
-report.
-
-**Physical calibration (Rule 7 font size)** — optional but powerful. A photograph
-carries no physical scale, so without this the font-size check honestly returns
-*"physical size cannot be reliably determined — field verification required."*
-Supply the real package dimensions and the app computes the principal display panel
-area under Rule 7(4), looks up the required minimum height in Rule 7 Table-I, and
-reports an **estimated** millimetre height against it. It tells you live what the
-threshold will be, e.g.:
-
-> Principal display panel area **432 cm²** (100 < A ≤ 500 cm²) → Rule 7 Table-I
-> requires a minimum character height of **2.5 mm**.
-
-**LLM extraction assist** — only offered when a key is configured. Off by default.
-
-### Step 3 · Analyse
-
-Press **▶ Analyse**. Typical time is 0.4–1.0 s per image. You then get six tabs:
+**Run analysis** processes the photographs and records the inspection, then opens it.
+The inspection page shows the verdict, the compliance indicator and its components,
+and these tabs:
 
 | Tab | What it shows |
 | --- | --- |
-| **📊 Summary** | Verdict banner, compliance indicator with its four weighted components, readability gauge, product classification with its evidence, per-image quality metrics and actionable capture advice |
-| **🏷️ Declarations** | Checklist of all 15 declaration fields with detected value, confidence, provenance and the rule outcome that assessed it; confidence chart; every price value found |
-| **🔬 OCR Evidence** | **Pick any recognised text element and see it highlighted on the image**, with the evidence crop from the original photo, bounding box, character height and which declaration it produced. Also shows the original vs processed image and every preprocessing step applied |
-| **📜 Rules Applied** | Every rule, whether it applied and *why*, the requirement, what was detected and the assessment |
-| **🚨 Findings & Evidence Chain** | Each finding with severity, requirement, detection, basis, recommended action, confidence meter and its evidence crop |
-| **🛒 Cross-source** | Package vs e-commerce listing comparison table (only when a listing screenshot was supplied) |
+| **Summary** | Indicator components and how the score was computed, product particulars and classification evidence, photographs with quality metrics |
+| **Findings** | Each finding with severity, requirement, detection, recommended action and its evidence crop |
+| **Rule checks** | Every rule, whether it applied and why, and its outcome |
+| **Declarations** | All extracted declaration fields with value, confidence and provenance |
+| **OCR evidence** | The photograph with every recognised line boxed; raw vs repaired text; image quality |
+| **Remediation** | What-if re-scoring for selected corrections, plus a drafted compliant declaration block (PNG/TXT) |
+| **Cross-source** | Package vs e-commerce listing comparison, when a listing screenshot was supplied |
+| **Reports** | Generate and download PDF/DOCX reports for this inspection |
 
-### Step 4 · Record and review
+The officer who ran an inspection may **discard** it while no finding has been
+reviewed and no report generated. Senior inspectors and administrators may delete any
+inspection.
 
-**💾 Save inspection** persists images, OCR, declarations, all rule outcomes,
-findings and evidence crops. The dashboard, history, products and violations queue
-update immediately.
+### Step 4 · Review findings
 
-Go to **🚨 Violations** to work the queue: open a finding, read its evidence chain
-across four tabs (Finding / Evidence / Rule / Review history), then
-
-- **✓ Confirm violation**
-- **✕ Dismiss**
-- **⚠ Requires field verification**
-- **📝 Record a comment**
-- **📎 Attach supporting evidence** (e.g. a field photograph)
-
-Every decision records reviewer, timestamp, decision and comment, and is written to
-the audit log.
+**Findings review** is the officer's queue. Select a finding to read its evidence
+chain, then **Confirm violation**, **Dismiss**, **Refer for field verification** or
+**Add comment only**, and optionally attach a supporting field photograph. Every
+decision records the reviewer, time, decision and comment, and is written to the
+audit trail.
 
 ### Step 5 · Generate the report
 
-**📄 Reports** produces a **PDF** and an **editable DOCX** containing inspection
-particulars, the score breakdown, every declaration, the full rule-by-rule
-assessment, each finding with its embedded evidence crop, the human review
-decisions, package photographs with quality metrics, a signature block and the legal
-disclaimer. Reports are archived and retrievable.
+From the inspection page or **Reports**, produce a **PDF** or an **editable DOCX**
+containing inspection particulars, the score breakdown, every declaration, the
+rule-by-rule assessment, each finding with its evidence crop, review decisions,
+photographs, a signature block and the legal disclaimer. Reports are archived.
 
 ---
 
@@ -318,17 +350,17 @@ can watch the OCR confidence values change. All images carry a visible
 
 | # | Scenario | What it demonstrates | Expected result |
 | --- | --- | --- | --- |
-| **1** | **Compliant packaged food** — rolled oats with every mandatory declaration, plus package dimensions for calibration | The clean path, and the **calibrated** Rule 7 font check resolving properly | ✅ `COMPLIANT`, 0 failures, ~99/100 |
-| **2** | **Missing mandatory declarations** — snack pack with no MRP, no consumer care, no manufacture date, incomplete address | Detection of absent declarations with correct severities | 🚨 `NON-COMPLIANT`, 5 failures incl. 2 CRITICAL, ~13/100 |
-| **3** | **Readability / font size concern** — cosmetic pack printed small and in low contrast | The system flagging readability and contrast but **refusing** to assert a font-size violation without calibration | ⚠️ `REVIEW REQUIRED` — font and contrast referred for field verification |
-| **4** | **Package vs e-commerce listing** — coffee declaring ₹549 for 250 g, listing selling at ₹599 for 200 g | Cross-source comparison under Rule 6(10) and price-above-MRP under Rule 18(1) | 🚨 `NON-COMPLIANT` — listing inconsistency + missing listing declarations |
-| **5** | **Imported commodity** — Swiss wafers with importer and country of origin | The **applicability engine** switching on import-only rules that are `NOT APPLICABLE` for domestic goods | ✅ `COMPLIANT`, import rules pass |
+| **1** | **Compliant packaged food** — rolled oats with every mandatory declaration, plus package dimensions for calibration | The clean path, and the **calibrated** Rule 7 font check resolving properly | `COMPLIANT`, 0 failures, ~99/100 |
+| **2** | **Missing mandatory declarations** — snack pack with no MRP, no consumer care, no manufacture date, incomplete address | Detection of absent declarations with correct severities | `NON-COMPLIANT`, 5 failures incl. 2 CRITICAL, ~13/100 |
+| **3** | **Readability / font size concern** — cosmetic pack printed small and in low contrast | The system flagging readability and contrast but **refusing** to assert a font-size violation without calibration | `REVIEW REQUIRED` — font and contrast referred for field verification |
+| **4** | **Package vs e-commerce listing** — coffee declaring ₹549 for 250 g, listing selling at ₹599 for 200 g | Cross-source comparison under Rule 6(10) and price-above-MRP under Rule 18(1) | `NON-COMPLIANT` — listing inconsistency + missing listing declarations |
+| **5** | **Imported commodity** — Swiss wafers with importer and country of origin | The **applicability engine** switching on import-only rules that are `NOT APPLICABLE` for domestic goods | `COMPLIANT`, import rules pass |
 
 ### Suggested 5-minute demo script
 
 1. **Dashboard** — "20 inspections, every number computed from the database."
-2. **New Inspection → Demo 2 → Analyse** — narrate the live pipeline as it runs.
-3. **OCR Evidence tab** — select `MRP` text, show the highlight and the crop.
+2. **New inspection → Demo scenarios → Demo 2 → Run analysis** — narrate the pipeline stages as they run.
+3. **OCR evidence tab** — hover the MRP line, show its box on the photograph.
    *"This is the link between pixels and law."*
 4. **Findings tab** — open a CRITICAL finding, show requirement → detection → basis →
    evidence → recommended action.
@@ -336,9 +368,10 @@ can watch the OCR confidence values change. All images carry a visible
    determined"*. **This is the trust moment** — the system refuses to fabricate.
 6. **Demo 1** — supply calibration, show Rule 7 Table-I resolving to 2.5 mm and passing.
 7. **Demo 4 → Cross-source tab** — the ₹599-vs-₹549 discrepancy table.
-8. **Violations** — confirm a finding, add a comment.
-9. **Reports** — generate the PDF, open it.
-10. **Dashboard** — it has updated.
+8. **Findings review** — confirm a finding with a comment.
+9. **Remediation tab** — tick findings, watch the projected verdict change.
+10. **Generate report** — download the PDF, open it.
+11. **Dashboard** — it has updated.
 
 ---
 
@@ -527,9 +560,9 @@ unit sale price is a matter for advice, not an enforcement conclusion.
 `declarations`, `rules`, `compliance_checks`, `violations`, `evidence`,
 `review_decisions`, `reports`, `audit_logs`.
 
-Image bytes live in the database as BLOBs rather than on disk. On Streamlit Cloud the
-filesystem is ephemeral and loose files desynchronise from rows after a restart;
-keeping everything in one SQLite file makes the store self-contained. Every column
+Image bytes live in the database as BLOBs rather than on disk. On hosts with an
+ephemeral filesystem, loose files desynchronise from rows after a restart; keeping
+everything in one SQLite file makes the store self-contained. Every column
 type is PostgreSQL-portable — migration is a `DATABASE_URL` change.
 
 ---
@@ -618,81 +651,59 @@ than leaving a gap.
 
 ---
 
-## 11. Deploying to Streamlit Community Cloud
+## 11. Deployment
 
-The repository is deployment-ready.
+The application is one Python process: FastAPI serves the REST API under `/api` and
+the compiled React client for every other path.
 
-`packages.txt` installs two small apt packages (`libgl1`, `libglib2.0-0`) that the
-OpenCV build requires. They install in seconds — unlike Tesseract, which this project
-deliberately avoids.
-
-### Step 1 · Push to GitHub
+### Build and run
 
 ```bash
-git init
-git add .
-git commit -m "MetriGuard AI - Legal Metrology Compliance Inspector"
-git branch -M main
-git remote add origin https://github.com/Shreyas-learn/metriguard-ai.git
-git push -u origin main
+pip install -r requirements.txt
+(cd web && npm ci && npm run build)          # produces web/dist
+python -m metriguard.api --host 0.0.0.0 --port 8000
 ```
 
-> `.env`, `data/*.db` and `.streamlit/secrets.toml` are **gitignored**. Never commit
-> an API key.
+`WEB_DIST` may point the server at a client build elsewhere.
 
-### Step 2 · Create the app
+### Configuration
 
-1. Go to <https://share.streamlit.io> and sign in with GitHub
-2. **New app** → **Deploy a public app from GitHub**
-3. Repository: `Shreyas-learn/metriguard-ai` · Branch: `main` · Main file: `app.py`
-4. Open **Advanced settings** and set **Python version → 3.14**
+All settings come from the environment, then `.env`, then defaults (see
+`.env.example`). For a shared deployment, set at least:
 
-   *(Community Cloud sets the Python version in this dialog, not via `runtime.txt`,
-   and it cannot be changed after deployment — you would have to delete and redeploy.)*
+| Variable | Purpose |
+| --- | --- |
+| `SESSION_SECRET` | Key that signs session cookies. If unset, a random key is generated once and stored in `data/.session_secret` (never commit it). |
+| `DATABASE_URL` | SQLite by default; any SQLAlchemy URL (e.g. PostgreSQL) for persistence across redeploys |
+| `SEED_DEMO_DATA` | `true` seeds the demonstration accounts and scenarios on first start |
+| `PROVIDER`, `MODEL`, `GEMINI_API_KEY` | Optional extraction assist |
 
-### Step 3 · Configure secrets *(optional)*
+`packages.txt` lists the two apt packages (`libgl1`, `libglib2.0-0`) OpenCV needs on
+slim Linux images.
 
-Still in **Advanced settings**, paste into **Secrets** (TOML):
+### Container sketch
 
-```toml
-PROVIDER = "none"
-SEED_DEMO_DATA = "true"
+```dockerfile
+FROM node:22-slim AS web
+WORKDIR /web
+COPY web/package*.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+FROM python:3.14-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+COPY --from=web /web/dist ./web/dist
+EXPOSE 8000
+CMD ["python", "-m", "metriguard.api", "--host", "0.0.0.0", "--port", "8000"]
 ```
 
-To enable the optional LLM assist instead:
-
-```toml
-PROVIDER = "gemini"
-MODEL = "gemini-3.5-flash-lite"
-GEMINI_API_KEY = "your-key-here"
-SEED_DEMO_DATA = "true"
-```
-
-Secrets can be edited later from **⋮ → Settings → Secrets** without redeploying.
-
-### Step 4 · Deploy
-
-Click **Deploy**. First build takes 3–6 minutes (mostly wheel downloads). You get a
-public URL like `https://metriguard-ai.streamlit.app`.
-
-### Step 5 · Verify
-
-1. The sign-in page loads
-2. **Sign in as Inspector** works
-3. The dashboard shows seeded inspections
-4. **New Inspection → Demo 2 → Analyse** produces findings
-5. **Reports → Generate PDF** downloads
-
-### Cloud constraints, honestly
-
-| Constraint | Consequence | Mitigation |
-| --- | --- | --- |
-| Ephemeral filesystem | SQLite is recreated and re-seeded on restart/redeploy | Demo data regenerates automatically; set `DATABASE_URL` to managed PostgreSQL for persistence |
-| ~1 GB RAM | Rules out torch/paddle OCR | RapidOCR on ONNX Runtime fits comfortably |
-| Sleeps when idle | First visit after sleep takes ~30 s | Expected; warm it before a demo |
-| CPU only | No GPU inference | Pipeline is CPU-native — ~0.4 s per image |
-
-**Warm the app 5 minutes before demonstrating it.**
+Put the service behind an HTTPS reverse proxy: camera capture requires a secure
+context, and the session cookie should travel only over TLS.
 
 ---
 
@@ -702,7 +713,7 @@ public URL like `https://metriguard-ai.streamlit.app`.
 env -u PYTHONPATH venv/bin/python -m pytest tests/ -v
 ```
 
-**233 tests, all passing**, in ~20 seconds.
+**228 tests, all passing**, in ~20 seconds.
 
 | Module | Tests | Covers |
 | --- | --- | --- |
@@ -714,14 +725,13 @@ env -u PYTHONPATH venv/bin/python -m pytest tests/ -v
 | `test_report_generation.py` | 13 | Valid PDF/DOCX structure, embedded evidence, archive, review decisions in the report |
 | `test_end_to_end.py` | 17 | Full acceptance workflow, all five scenarios, corrupt images, **LLM anti-hallucination** |
 | `test_security.py` | 23 | bcrypt, salting, user enumeration resistance, RBAC matrix, audit resilience |
-| `test_pages.py` | 22 | All nine pages render; **absolute-import regression guard** |
+| `test_api.py` | 19 | Sessions and RBAC on the REST API, upload validation, the full analyse → simulate → review → report workflow, discard rules, every read endpoint |
 | `test_dependencies.py` | 20 | **Exactly one OpenCV dist pinned and installed**, `packages.txt` supplies `libgl1`/`libglib2.0-0`, manifest matches environment |
 
 Notable regression guards:
 
-- **`test_page_uses_absolute_imports`** — Streamlit executes page files as scripts, so
-  `from ..core import x` raises `ImportError`. This bug broke every page and is now
-  caught automatically.
+- **`test_full_inspection_workflow`** — drives the same endpoints the web client uses,
+  from upload to downloaded PDF.
 - **`test_coordinates_map_back_to_the_original_after_deskew`** — guarantees evidence
   crops land on the right pixels after rotation.
 - **`test_uncalibrated_font_check_refuses_to_claim_millimetres`** — locks in the core
@@ -735,18 +745,17 @@ Notable regression guards:
 
 ```
 metriguard-ai/
-├── app.py                          # Entry point: config, auth gate, navigation
+├── start.bat                       # Windows: build the client if needed, start the server
 ├── requirements.txt                # Pinned, Python 3.14 verified
 ├── pytest.ini
 ├── .env.example                    # Configuration template
 ├── .gitignore                      # Secrets and generated data excluded
-├── .streamlit/config.toml          # Theme and server settings
 │
 ├── metriguard/
 │   ├── pipeline.py                 # End-to-end orchestration + persistence
 │   │
 │   ├── core/
-│   │   ├── config.py               # st.secrets → env → .env → default
+│   │   ├── config.py               # env → .env → default
 │   │   ├── enums.py                # Shared domain vocabulary
 │   │   ├── models.py               # 13 SQLAlchemy tables
 │   │   ├── database.py             # Engine, sessions, init + seed
@@ -797,22 +806,27 @@ metriguard-ai/
 │   │   ├── pdf.py                  # ReportLab
 │   │   └── docx_report.py          # python-docx
 │   │
-│   ├── ui/
-│   │   ├── theme.py                # Palette + CSS
-│   │   ├── components.py           # Cards, badges, evidence chain
-│   │   ├── charts.py               # Plotly builders
-│   │   └── state.py                # Session, cached resources, permissions
-│   │
 │   ├── demo/
 │   │   ├── generator.py            # Synthetic labels rendered at runtime
 │   │   └── seed.py                 # Seeds via the real pipeline
 │   │
-│   └── app_pages/                  # 9 Streamlit pages
-│       ├── dashboard.py    inspection.py   history.py
-│       ├── violations.py   products.py     reports.py
-│       └── analytics.py    rules.py        settings.py
+│   └── api/                        # FastAPI REST service
+│       ├── app.py                  # App factory, sessions, SPA serving
+│       ├── deps.py                 # Current user, permission checks
+│       ├── serialize.py            # Inspection detail, outcome reconstruction
+│       ├── engines.py              # Cached, locked OCR engines
+│       └── routes/                 # auth, inspections, violations, reports,
+│                                   # insights, data, admin
 │
-├── tests/                          # 177 tests
+├── web/                            # React 19 + TypeScript client (Vite, Tailwind)
+│   └── src/
+│       ├── pages/                  # Dashboard, New inspection, Inspection detail,
+│       │                           # Findings, Reports, Products, Analytics, Risk,
+│       │                           # Benchmark, Rule library, Administration
+│       ├── components/             # UI kit, status badges, charts, layout
+│       └── lib/                    # API client, auth context, types, formatting
+│
+├── tests/                          # 228 tests
 ├── legal/                          # Official rules text extract
 └── docs/                           # Architecture, rule engine, deployment, …
 ```
@@ -824,18 +838,19 @@ metriguard-ai/
 | Layer | Choice | Why this and not the obvious alternative |
 | --- | --- | --- |
 | **Language** | Python 3.14 | Required. Every dependency verified to have a cp314 or pure-Python wheel — no source builds |
-| **Framework** | Streamlit 1.63 | Single-process, no separate frontend/backend. `st.navigation` for multi-page with auth gating |
+| **API** | FastAPI + uvicorn | Typed endpoints, automatic OpenAPI docs, signed cookie sessions; serves the compiled client so deployment stays one process |
+| **Client** | React 19, TypeScript, Vite, Tailwind CSS | A purpose-built interface: evidence overlays, live what-if scoring and a review queue need fine-grained interaction |
 | **OCR** | **CustomMlOcrEngine** (MLP + OpenCV) | Self-made `MLPClassifier` (`(256, 128)`) trained from scratch on 17,216 synthetic glyph images (`2.28 MB`). Zero pretrained weights or external downloads |
 | **Field Retrieval** | **CustomFieldRetriever** (TF-IDF + LogReg) | Self-made `TfidfVectorizer` + `LogisticRegression` trained on 4,776 label lines (`0.52 MB`). Runs locally offline with no external LLM API |
 | **Vision** | opencv-python 5.0 | `cp37-abi3` wheels are forward-compatible with 3.14. One pinned build + `packages.txt` (`libgl1`, `libglib2.0-0`) is deterministic |
 | **Database** | SQLite via SQLAlchemy 2.0 | Zero infrastructure; every type PostgreSQL-portable |
-| **Charts** | Plotly 7 | Interactive, first-class Streamlit support |
+| **Charts** | Recharts | Declarative SVG charts that share the client's design tokens |
 | **PDF** | ReportLab Platypus | Precise control over an official-looking document |
 | **DOCX** | python-docx | Genuinely editable output, as the brief requires |
 | **Auth** | bcrypt (cost 12) | Standard, per-password salt |
 
-**Deliberately not used:** torch, paddlepaddle, React/Node, Docker, Kubernetes,
-message queues, external object storage. The brief asked for a working demo, not a
+**Deliberately not used:** torch, paddlepaddle, Kubernetes, message queues, external
+object storage. The brief asked for a working demo, not a
 microservice estate.
 
 ---
@@ -865,8 +880,8 @@ microservice estate.
 - ✅ PDF and editable DOCX reports with embedded evidence
 - ✅ Role-based access control, bcrypt auth, full audit trail
 - ✅ 5 demo scenarios running through the live pipeline
-- ✅ 177 automated tests
-- ✅ Streamlit Community Cloud deployment-ready
+- ✅ 228 automated tests
+- ✅ REST API with OpenAPI documentation and a React web client
 
 **PARTIALLY IMPLEMENTED**
 
@@ -918,13 +933,13 @@ microservice estate.
 
 **Deployment**
 
-- On Community Cloud the SQLite database does not survive a restart
+- SQLite on an ephemeral host does not survive a redeploy; use `DATABASE_URL` for persistence
 - Single-process; not sized for concurrent multi-user enforcement work
 
 **Security (prototype-grade)**
 
 - No MFA, no lockout policy, no rate limiting, no encryption at rest
-- Streamlit session state rather than signed server-side sessions
+- Signed cookie sessions without server-side revocation
 - Demo credentials published
 
 ---

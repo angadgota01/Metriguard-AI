@@ -50,10 +50,10 @@ bounds — otherwise evidence crops would show the wrong pixels.
 Monkeypatches a validator to raise. Every other rule must still evaluate, and the
 broken one becomes a review item rather than vanishing.
 
-**`test_page_uses_absolute_imports`**
-Streamlit executes page files as top-level scripts, so `from ..core import x` raises
-`ImportError`. This bug once broke every page in the app; the test prevents its
-return.
+**`test_full_inspection_workflow`** (`test_api.py`)
+Drives the REST endpoints the web client uses: upload a scenario, read the detail,
+fetch images, simulate remediation, record a decision, confirm the record can no
+longer be discarded, and download a generated PDF.
 
 **`test_exactly_one_opencv_distribution_is_pinned`**
 `rapidocr` hard-depends on the full `opencv_python`. Pinning
@@ -90,8 +90,8 @@ structurally valid.
 Automated tests cannot cover camera capture (needs a real device) or visual layout.
 Before a demonstration, manually confirm:
 
-- [ ] `streamlit run app.py` starts without error
+- [ ] `python -m metriguard.api` starts and serves the client at http://127.0.0.1:8000
 - [ ] Camera capture prompts for permission and adds a photo
-- [ ] OCR Evidence tab highlights the selected text element on the image
+- [ ] OCR evidence tab highlights the hovered line on the photograph
 - [ ] A generated PDF opens and renders evidence images
 - [ ] Restarting the app leaves the database intact (locally)

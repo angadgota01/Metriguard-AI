@@ -142,6 +142,24 @@ def test_demo_3_readability_defers_to_field_verification(ocr_engine, scenarios):
     assert font.outcome.details.get("calibrated") is False
 
 
+def test_demo_3_illegible_fine_print_is_not_read_as_absent(ocr_engine, scenarios):
+    """The fine print is unreadable to the custom engine. That must not turn
+    into findings that declarations are missing: the expected verdict is
+    Review required, not Non-compliant."""
+    outcome = run_inspection(_uploads(scenarios[2]), ocr_engine=ocr_engine)
+
+    assert outcome.partial_illegibility
+    assert not outcome.engine_result.failures
+    assert outcome.verdict is ComplianceVerdict.REVIEW_REQUIRED
+
+
+def test_legible_labels_are_not_flagged_as_partly_illegible(ocr_engine, scenarios):
+    for scenario in (scenarios[0], scenarios[1], scenarios[4]):
+        outcome = run_inspection(_uploads(scenario), ocr_engine=ocr_engine)
+        assert not outcome.partial_illegibility, scenario.key
+        assert outcome.illegible_share < 0.05, scenario.key
+
+
 def test_demo_4_cross_source_discrepancy(ocr_engine, scenarios):
     scenario = scenarios[3]
     outcome = run_inspection(_uploads(scenario), ocr_engine=ocr_engine)

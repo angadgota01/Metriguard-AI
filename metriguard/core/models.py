@@ -138,6 +138,10 @@ class Inspection(Base, TimestampMixin):
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False)
     demo_scenario: Mapped[str] = mapped_column(String(64), default="")
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Analysis diagnostics that have no column of their own: OCR reliability,
+    #: reliability-gate state, domain OCR repairs, pipeline warnings, panel
+    #: coverage and cross-source comparison. Nullable for older rows.
+    analysis_meta: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     product: Mapped["Product | None"] = relationship(back_populates="inspections")
     inspector: Mapped["User | None"] = relationship(back_populates="inspections")

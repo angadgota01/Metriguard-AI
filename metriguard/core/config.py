@@ -2,13 +2,9 @@
 
 Resolution order for every setting (first hit wins):
 
-1. ``st.secrets``   - Streamlit Community Cloud / ``.streamlit/secrets.toml``
-2. ``os.environ``   - shell environment
-3. ``.env`` file    - local development convenience
-4. hard-coded default
-
-This ordering lets the exact same code run locally (``.env``) and on
-Streamlit Cloud (Secrets UI) with no branching at the call site.
+1. ``os.environ``   - shell / container environment
+2. ``.env`` file    - local development convenience
+3. hard-coded default
 """
 
 from __future__ import annotations
@@ -40,28 +36,8 @@ def _load_dotenv_once() -> None:
     load_dotenv(ROOT_DIR / ".env", override=False)
 
 
-def _from_secrets(key: str) -> str | None:
-    """Read a key from st.secrets, tolerating every failure mode.
-
-    Streamlit raises (rather than returning None) when no secrets file exists,
-    and this module is imported by non-Streamlit contexts such as pytest and
-    the CLI seeder, so every access is defensive.
-    """
-    try:
-        import streamlit as st
-
-        if key in st.secrets:
-            return str(st.secrets[key])
-    except Exception:
-        return None
-    return None
-
-
 def get_setting(key: str, default: str = "") -> str:
     """Fetch a single setting using the documented resolution order."""
-    value = _from_secrets(key)
-    if value not in (None, ""):
-        return value
     return os.environ.get(key, default)
 
 
@@ -96,6 +72,8 @@ class Settings:
     provider: str = "custom_ml"
     model: str = "CustomML-FieldRetriever-v1"
     gemini_api_key: str = ""
+    groq_api_key: str = ""
+    groq_model: str = "qwen/qwen3.8-27b"
 
     # Uploads
     max_upload_mb: int = 10
@@ -140,6 +118,8 @@ def get_settings() -> Settings:
         provider=get_setting("PROVIDER", "custom_ml"),
         model=get_setting("MODEL", "CustomML-FieldRetriever-v1"),
         gemini_api_key=get_setting("GEMINI_API_KEY", ""),
+        groq_api_key=get_setting("GROQ_API_KEY", ""),
+        groq_model=get_setting("GROQ_MODEL", "qwen/qwen3.8-27b") or "qwen/qwen3.8-27b",
         max_upload_mb=_get_int("MAX_UPLOAD_MB", 10),
         allowed_image_types=types or ("jpg", "jpeg", "png"),
         ocr_min_confidence=_get_float("OCR_MIN_CONFIDENCE", 0.50),

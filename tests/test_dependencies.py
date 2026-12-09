@@ -34,6 +34,7 @@ def _pinned() -> dict[str, str]:
         if not line or "==" not in line:
             continue
         name, _, version = line.partition("==")
+        name = name.split("[", 1)[0]  # drop extras, e.g. uvicorn[standard]
         out[name.strip().lower().replace("_", "-")] = version.strip()
     return out
 
@@ -134,8 +135,8 @@ def test_every_pinned_requirement_is_installed_at_that_version():
 @pytest.mark.parametrize(
     "module",
     [
-        "streamlit", "cv2", "PIL", "numpy", "sklearn", "joblib",
-        "pandas", "plotly", "reportlab", "docx", "sqlalchemy", "bcrypt", "dotenv",
+        "fastapi", "uvicorn", "python_multipart", "itsdangerous", "cv2", "PIL", "numpy",
+        "sklearn", "joblib", "pandas", "reportlab", "docx", "sqlalchemy", "bcrypt", "dotenv",
     ],
 )
 def test_runtime_dependency_imports(module):

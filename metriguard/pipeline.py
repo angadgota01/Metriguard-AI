@@ -141,6 +141,12 @@ class InspectionOutcome:
     reliability_gate_tripped: bool = False
     #: (original, corrected) pairs from the domain OCR post-corrector.
     ocr_corrections: list[tuple[str, str]] = field(default_factory=list)
+    #: Largest share of a package photograph's text that the OCR could not read
+    #: (substantial lines of symbol soup, typically fine print). 0..1.
+    illegible_share: float = 0.0
+    #: True when part of a label was illegible, so failures were referred for
+    #: review: the missing declaration may be in the unreadable part.
+    partial_illegibility: bool = False
 
     @property
     def verdict(self) -> ComplianceVerdict:
@@ -342,12 +348,26 @@ def run_inspection(
         return outcome
 
     # --- Perception ------------------------------------------------------- #
-    for upload in uploads:
+    def _safe(upload):
         try:
-            outcome.pages.append(_process_page(upload, ocr_engine, settings))
+            return _process_page(upload, ocr_engine, settings), None
         except Exception as exc:
             logger.exception("Failed to process %s", upload.filename)
-            outcome.warnings.append(f"'{upload.filename}' could not be processed: {exc}")
+            return None, f"'{upload.filename}' could not be processed: {exc}"
+
+    if getattr(ocr_engine, "parallel_safe", False) and len(uploads) > 1:
+        # Online engines are network-bound: read all photographs at once.
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(4, len(uploads))) as pool:
+            results = list(pool.map(_safe, uploads))
+    else:
+        results = [_safe(u) for u in uploads]
+    for page, warning in results:
+        if page is not None:
+            outcome.pages.append(page)
+        if warning:
+            outcome.warnings.append(warning)
 
     if not outcome.pages:
         outcome.warnings.append("None of the supplied images could be processed.")
@@ -380,7 +400,11 @@ def run_inspection(
     package_pages = [
         p for p in ocr_pages if p.category != ImageCategory.ECOMMERCE_LISTING.value
     ]
-    apply_custom_field_retriever(outcome.extraction, package_pages)
+    _apply_vision_fields(outcome)
+    if not any(p.ocr.fields for p in outcome.pages):
+        # Local field model only for local OCR engines; online engines
+        # (Gemini, Groq) supply the fields themselves.
+        apply_custom_field_retriever(outcome.extraction, package_pages)
 
     if use_llm:
         package_text = "\n".join(p.text for p in package_pages)
@@ -434,8 +458,11 @@ def run_inspection(
 
     # --- Reliability gate ------------------------------------------------- #
     outcome.reliability = _package_reliability(outcome.pages)
+    outcome.illegible_share = _package_illegible_share(outcome.pages)
     if outcome.reliability < settings.ocr_plausibility_min:
         _apply_reliability_gate(outcome, settings.ocr_plausibility_min)
+    elif outcome.illegible_share >= ILLEGIBLE_SHARE_MAX:
+        _apply_partial_illegibility(outcome)
 
     outcome.score = compute_score(
         outcome.engine_result.evaluations,
@@ -453,8 +480,56 @@ def run_inspection(
             "asserted. Re-photograph the package and analyse again."
         )
 
+    if outcome.partial_illegibility:
+        outcome.score.rationale.append(
+            f"About {outcome.illegible_share:.0%} of the label text could not be read, "
+            "so failed checks were referred for review rather than asserted."
+        )
+
     outcome.processing_ms = int((time.perf_counter() - started) * 1000)
     return outcome
+
+
+def _apply_vision_fields(outcome: InspectionOutcome) -> None:
+    """Fill declarations the vision model read directly (Gemini engine).
+
+    A value is accepted only when it also appears in the model's own line
+    transcription, which keeps the evidence chain to a bounding box intact
+    and rejects values the model did not actually read off the label.
+    """
+    from .core.enums import ExtractionSource
+    from .interpretation.extractor import FieldCandidate, SourceRef
+    from .interpretation.llm import _grounded_in
+
+    def squash(s: str) -> str:
+        return "".join(ch for ch in s.lower() if ch.isalnum())
+
+    for page in outcome.pages:
+        if page.upload.category is ImageCategory.ECOMMERCE_LISTING or not page.ocr.fields:
+            continue
+        text = page.ocr.full_text
+        for key, value in page.ocr.fields.items():
+            try:
+                f = DF(key)
+            except ValueError:
+                continue
+            if outcome.extraction.has(f) or not _grounded_in(value, text):
+                continue
+            box = next((b for b in page.ocr.boxes if squash(value) in squash(b.text)), None)
+            if box is None:
+                first = squash(value.split()[0]) if value.split() else ""
+                box = next((b for b in page.ocr.boxes if first and first in squash(b.text)), None)
+            outcome.extraction.fields[f] = FieldCandidate(
+                value=value,
+                normalized_value=value.lower(),
+                confidence=0.9,
+                source=ExtractionSource.LLM_ASSIST,
+                ref=SourceRef(
+                    image_key=page.key, ocr_index=box.line_index, bbox=box.bbox,
+                    raw_text=box.text, ocr_confidence=box.confidence,
+                ) if box else None,
+                note=f"Read by {page.ocr.engine} and verified against its transcription.",
+            )
 
 
 def _package_reliability(pages: list[ProcessedPage]) -> float:
@@ -467,6 +542,72 @@ def _package_reliability(pages: list[ProcessedPage]) -> float:
         weighted += chars * page.ocr.plausibility
         total += chars
     return round(weighted / total, 3) if total else 0.0
+
+
+#: A recognised line is "illegible" when under half of it reads as plausible
+#: label text and it holds at least this many non-space characters (shorter
+#: fragments are usually stray marks, not unreadable declarations).
+ILLEGIBLE_LINE_PLAUSIBILITY = 0.5
+ILLEGIBLE_LINE_MIN_CHARS = 8
+#: Share of a package photograph's text that may be illegible before failures
+#: stop being asserted. Legible demo labels measure 0%; the fine-print demo 42%.
+ILLEGIBLE_SHARE_MAX = 0.15
+
+
+def _page_illegible_share(page: ProcessedPage) -> float:
+    total = illegible = 0
+    for box in page.ocr.boxes:
+        chars = len(box.text)
+        total += chars
+        if (
+            len(box.text.replace(" ", "")) >= ILLEGIBLE_LINE_MIN_CHARS
+            and text_plausibility([box.text]) < ILLEGIBLE_LINE_PLAUSIBILITY
+        ):
+            illegible += chars
+    return illegible / total if total else 0.0
+
+
+def _package_illegible_share(pages: list[ProcessedPage]) -> float:
+    """Worst per-photograph illegible share across the package images.
+
+    The page-level reliability gate averages over all text, so large, clean
+    headings can mask a block of unreadable fine print. This measures the
+    unreadable lines directly.
+    """
+    shares = [
+        _page_illegible_share(p) for p in pages
+        if p.upload.category is not ImageCategory.ECOMMERCE_LISTING
+    ]
+    return round(max(shares), 2) if shares else 0.0
+
+
+def _apply_partial_illegibility(outcome: InspectionOutcome) -> None:
+    """Refer failures for review when part of the label could not be read.
+
+    A declaration reported as absent, or as malformed, may simply sit in the
+    unreadable lines. The readable evidence still stands, so the verdict is
+    left to scoring (typically Review required) rather than Inconclusive.
+    """
+    outcome.partial_illegibility = True
+    share = outcome.illegible_share
+    for ev in outcome.engine_result.evaluations:
+        if ev.outcome.result is CheckResult.FAIL:
+            ev.outcome.result = CheckResult.REQUIRES_HUMAN_REVIEW
+            ev.outcome.reason = (
+                f"[Partly illegible label] {ev.outcome.reason} - not asserted because "
+                f"about {share:.0%} of the label text could not be read; the "
+                "declaration may be in the unreadable part. Verify on the package."
+            )
+            ev.outcome.details = {
+                **(ev.outcome.details or {}),
+                "partial_illegibility": True,
+                "illegible_share": share,
+            }
+    outcome.warnings.append(
+        f"Part of the label could not be read: about {share:.0%} of the recognised "
+        "text is illegible, usually small or faded print. Failed checks were referred "
+        "for review. Photograph the fine print close up and analyse again."
+    )
 
 
 def _apply_reliability_gate(outcome: InspectionOutcome, threshold: float) -> None:
@@ -543,6 +684,7 @@ def persist_inspection(
             processing_ms=outcome.processing_ms,
             is_demo=is_demo,
             demo_scenario=outcome.demo_scenario,
+            analysis_meta=analysis_meta(outcome),
         )
         session.add(inspection)
         session.flush()
@@ -567,6 +709,68 @@ def persist_inspection(
     outcome.reference = reference
     outcome.inspection_id = inspection_id
     return inspection_id, reference
+
+
+def analysis_meta(outcome: InspectionOutcome) -> dict:
+    """JSON-safe diagnostics persisted alongside an inspection."""
+    from .dataset.off_dataset import classify_panel
+
+    pages = []
+    for page in outcome.pages:
+        pages.append({
+            "image_key": page.key,
+            "plausibility": round(float(page.ocr.plausibility), 3),
+            "panel": classify_panel(page.ocr.full_text, page.ocr.plausibility),
+            # Raw (pre-repair) reading of each repaired OCR line, for audit.
+            "raw_lines": {
+                str(b.line_index): b.raw_text for b in page.ocr.boxes if b.was_corrected
+            },
+        })
+    comparison = None
+    if outcome.comparison is not None:
+        comp = outcome.comparison
+        comparison = {
+            "consistency_score": round(float(comp.consistency_score), 1),
+            "price_exceeds_mrp": bool(comp.price_exceeds_mrp),
+            "package_mrp": comp.package_mrp,
+            "listing_mrp": comp.listing_mrp,
+            "listing_selling_price": comp.listing_selling_price,
+            "notes": list(comp.notes),
+            "rows": [
+                {
+                    "field": c.field.value,
+                    "package": c.package_value,
+                    "listing": c.listing_value,
+                    "result": c.result,
+                    "similarity": round(float(c.similarity), 3),
+                    "detail": c.detail,
+                }
+                for c in comp.comparisons
+            ],
+        }
+    cls = outcome.classification
+    return {
+        "reliability": round(float(outcome.reliability), 3),
+        "reliability_gate_tripped": bool(outcome.reliability_gate_tripped),
+        "illegible_share": float(outcome.illegible_share),
+        "partial_illegibility": bool(outcome.partial_illegibility),
+        "corrections": [list(pair) for pair in outcome.ocr_corrections],
+        "warnings": list(outcome.warnings),
+        "rationale": list(outcome.score.rationale),
+        "penalty_applied": float(outcome.score.penalty_applied),
+        "pages": pages,
+        "comparison": comparison,
+        "classification": (
+            {
+                "category": cls.category.value,
+                "confidence": round(float(cls.confidence), 3),
+                "is_imported": bool(cls.is_imported),
+                "import_evidence": list(cls.import_evidence),
+                "matched_terms": list(cls.matched_terms)[:12],
+            }
+            if cls else None
+        ),
+    }
 
 
 def _upsert_product(

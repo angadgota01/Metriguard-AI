@@ -6,7 +6,7 @@ SQLite by default, via SQLAlchemy 2.0. Every column type is PostgreSQL-portable.
 
 Image bytes live in `inspection_images.image_data` rather than on disk.
 
-On Streamlit Community Cloud the container filesystem is ephemeral. Loose image files
+On container hosts the filesystem is often ephemeral. Loose image files
 desynchronise from database rows after a restart, leaving inspections whose evidence
 has vanished. Keeping everything in one SQLite file makes the store self-contained,
 atomically consistent and trivially backed up.
@@ -61,20 +61,20 @@ different shops maps to one identity and accumulates history — this is what ma
 the product compliance trend chart meaningful.
 
 **WAL journal mode** keeps readers unblocked while an inspection is being written.
-`check_same_thread=False` is required because Streamlit reruns across threads.
+`check_same_thread=False` is required because the API serves requests from a thread pool.
 
 **Timezone-aware UTC** via `utcnow()` — `datetime.utcnow()` is deprecated in 3.12+.
 
 ## Initialisation
 
 `init_db()` is idempotent and guarded by a lock and a module flag, so concurrent
-Streamlit reruns cannot double-seed. It creates tables, seeds the four demo accounts,
+workers cannot double-seed. It creates tables, seeds the four demo accounts,
 mirrors the ruleset, and optionally seeds demo data. A demo-seed failure is logged
 but never prevents startup.
 
-## Persistence on Streamlit Cloud
+## Persistence on ephemeral hosts
 
-The database does **not** survive a container restart. Demo data re-seeds
+On a host without a persistent volume, the SQLite file does **not** survive a container restart. Demo data re-seeds
 automatically; inspections recorded during a session are not guaranteed to persist.
 Set `DATABASE_URL` to a managed PostgreSQL instance for durability — no model changes
 are needed.

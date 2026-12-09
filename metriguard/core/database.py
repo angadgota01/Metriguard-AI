@@ -106,6 +106,7 @@ def init_db(seed: bool | None = None) -> None:
         ensure_directories()
         engine = get_engine()
         Base.metadata.create_all(engine)
+        _add_missing_columns(engine)
 
         settings = get_settings()
         do_seed = settings.seed_demo_data if seed is None else seed
@@ -128,6 +129,29 @@ def init_db(seed: bool | None = None) -> None:
                 logger.exception("Demo data seeding failed; continuing without it.")
 
         _initialised = True
+
+
+def _add_missing_columns(engine: Engine) -> None:
+    """Additive, idempotent schema upgrade for databases created by older builds.
+
+    ``create_all`` never alters an existing table, so a nullable column added
+    to a model would otherwise be missing from a database created earlier.
+    Only nullable columns are added, so no backfill is needed.
+    """
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not inspector.has_table(table.name):
+                continue
+            present = {c["name"] for c in inspector.get_columns(table.name)}
+            for column in table.columns:
+                if column.name in present or not column.nullable:
+                    continue
+                ddl = column.type.compile(dialect=engine.dialect)
+                conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {ddl}'))
+                logger.info("Added column %s.%s", table.name, column.name)
 
 
 def reset_db() -> None:

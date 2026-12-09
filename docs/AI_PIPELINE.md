@@ -21,7 +21,7 @@ The original array is copied on entry and never mutated.
 
 Three models — detection (9.9 MB), angle classification (0.6 MB), recognition
 (21.2 MB) — ship **inside the wheel**. There is no first-run download, which matters
-because a cold Streamlit Cloud container fetching model weights is a failure mode
+because a cold container fetching model weights is a failure mode
 waiting to happen.
 
 Per region the engine returns text, confidence, a 4-point polygon and a character

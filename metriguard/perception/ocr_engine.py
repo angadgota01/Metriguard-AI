@@ -34,6 +34,8 @@ ENGINE_RAPIDOCR = "RapidOCR (PP-OCR / onnxruntime)"
 ENGINE_CHOICES = {
     "custom": ENGINE_CUSTOM_ML,
     "rapidocr": ENGINE_RAPIDOCR,
+    "gemini": "Gemini vision",
+    "groq": "Groq vision",
 }
 
 
@@ -79,6 +81,8 @@ class OcrOutput:
     corrections: list = field(default_factory=list)
     #: Share of the output that reads as plausible label text (0..1).
     plausibility: float = 1.0
+    #: Declaration fields read directly by a vision model (Gemini engine only).
+    fields: dict = field(default_factory=dict)
 
     @property
     def full_text(self) -> str:
@@ -184,7 +188,18 @@ def rapidocr_available() -> bool:
 
 def available_engines() -> dict[str, str]:
     """Engine key -> display name, for the engines usable on this host."""
-    engines = {"custom": ENGINE_CUSTOM_ML}
+    from ..core.config import get_settings
+    from .gemini_engine import gemini_configured, gemini_model, groq_configured
+
+    engines = {}
+    if gemini_configured():
+        label = f"Gemini ({gemini_model()})"
+        if groq_configured():
+            label += f", Groq fallback ({get_settings().groq_model})"
+        engines["gemini"] = label
+    if groq_configured():
+        engines["groq"] = f"Groq ({get_settings().groq_model})"
+    engines["custom"] = ENGINE_CUSTOM_ML
     if rapidocr_available():
         engines["rapidocr"] = ENGINE_RAPIDOCR
     return engines
@@ -193,6 +208,10 @@ def available_engines() -> dict[str, str]:
 def build_engine(name: str = "custom"):
     """Instantiate an OCR engine by key. Unknown keys fall back to custom."""
     key = (name or "custom").strip().lower()
+    if key in ("gemini", "groq"):
+        from .gemini_engine import build_cloud_engine
+
+        return build_cloud_engine(key)
     if key == "rapidocr":
         if rapidocr_available():
             return RapidOcrEngine()

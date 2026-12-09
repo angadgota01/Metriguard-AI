@@ -26,6 +26,8 @@ def isolated_database(tmp_path_factory):
     os.environ["SEED_DEMO_DATA"] = "false"
     os.environ["PROVIDER"] = "none"
     os.environ["GEMINI_API_KEY"] = ""
+    os.environ["GROQ_API_KEY"] = ""
+    os.environ["ALLOW_LOCAL_ENGINES"] = "true"   # tests run offline
 
     from metriguard.core.config import get_settings
 

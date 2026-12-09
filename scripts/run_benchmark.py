@@ -1,4 +1,4 @@
-"""Pre-compute the field benchmark so the Streamlit page loads instantly.
+"""Pre-compute the field benchmark so the benchmark page loads instantly.
 
 Usage::
 

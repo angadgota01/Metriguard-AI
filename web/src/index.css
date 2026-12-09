@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+
+  /* Institutional navy: the single brand accent. */
+  --color-brand-50: #eff5fb;
+  --color-brand-100: #dae7f4;
+  --color-brand-200: #b6cfe8;
+  --color-brand-300: #85aed5;
+  --color-brand-400: #4f86bd;
+  --color-brand-500: #2c67a3;
+  --color-brand-600: #1d5189;
+  --color-brand-700: #17426f;
+  --color-brand-800: #123b63;
+  --color-brand-900: #0c2846;
+
+  /* Chart roles (validated categorical/status steps). */
+  --color-series-1: #2370cd;
+  --color-good: #15803d;
+  --color-critical: #dc3c3d;
+  --color-serious: #f18a59;
+  --color-warning: #fbb315;
+}
+
+@layer base {
+  html { -webkit-font-smoothing: antialiased; }
+  body { @apply bg-slate-50 text-slate-900 text-[13.5px] leading-normal; font-feature-settings: "cv11", "ss01"; }
+  h1, h2, h3, h4 { @apply text-slate-900; letter-spacing: -0.01em; }
+  ::selection { @apply bg-brand-100; }
+  :focus-visible { @apply outline-2 outline-offset-2 outline-brand-500; }
+}
+
+@layer components {
+  .tnum { font-variant-numeric: tabular-nums; }
+  .input {
+    @apply block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-[13.5px] text-slate-900
+      placeholder:text-slate-400 shadow-xs focus:border-brand-500 focus:outline-none focus:ring-3 focus:ring-brand-500/15
+      disabled:bg-slate-50 disabled:text-slate-500;
+  }
+  .label { @apply mb-1.5 block text-[12.5px] font-medium text-slate-700; }
+  .th { @apply whitespace-nowrap border-b border-slate-200 bg-slate-50/80 px-4 py-2.5 text-left text-[11.5px] font-semibold uppercase tracking-wide text-slate-500; }
+  .td { @apply border-b border-slate-100 px-4 py-3 align-top text-slate-700; }
+  .link { @apply font-medium text-brand-600 hover:text-brand-800 hover:underline underline-offset-2; }
+}

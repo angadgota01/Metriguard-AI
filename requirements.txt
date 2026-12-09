@@ -3,8 +3,11 @@
 # Every pin below was verified to install and import on CPython 3.14 with
 # manylinux/macOS wheels available (no source builds required).
 #
-# ---- Application framework ----
-streamlit==1.63.0
+# ---- Web application (REST API + compiled React client in web/dist) ----
+fastapi==0.166.0
+uvicorn[standard]==0.56.0
+python-multipart==0.0.34
+itsdangerous==2.2.0
 
 # ---- Perception & Custom ML Models ----
 # Custom-trained MLP character OCR (metriguard/ml/char_ocr.py) and custom-trained
@@ -17,7 +20,6 @@ joblib==1.6.0
 # ---- Data + analysis ----
 numpy==2.5.3
 pandas==3.0.5
-plotly==7.0.0
 
 # ---- Persistence ----
 SQLAlchemy==2.0.52
@@ -33,3 +35,4 @@ bcrypt==5.0.0
 python-dotenv==1.2.3
 pydantic==2.13.5
 
+google-genai==3.8.0   # Gemini vision engine (online)
