@@ -40,6 +40,14 @@ CONSISTENCY_CATEGORIES = {"E-Commerce"}
 #: not a proven defect.
 REVIEW_CREDIT = 0.5
 
+#: Maximum overall compliance score at which a ``NON_COMPLIANT`` verdict may be
+#: issued. Higher-scoring labels with failures route to ``REVIEW_REQUIRED``.
+NON_COMPLIANT_MAX_SCORE = 50.0
+
+#: Minimum number of HIGH-or-worse failures required for ``NON_COMPLIANT`` when
+#: there is no CRITICAL failure.
+NON_COMPLIANT_MIN_HIGH_FAILURES = 2
+
 
 @dataclass
 class ScoreBreakdown:
@@ -136,7 +144,11 @@ def compute_score(
 def derive_verdict(evaluations: list, overall: float) -> ComplianceVerdict:
     """Map evaluations onto a headline verdict.
 
-    Failures dominate; unresolved review items block a clean "compliant".
+    ``NON_COMPLIANT`` is reserved for low-scoring labels (``overall <=
+    NON_COMPLIANT_MAX_SCORE``) with severe failures: at least one ``CRITICAL``
+    failure or at least ``NON_COMPLIANT_MIN_HIGH_FAILURES`` ``HIGH``-or-worse
+    failures. Other failures and unresolved review items route to
+    ``REVIEW_REQUIRED``.
     """
     fails = [e for e in evaluations if e.result is CR.FAIL]
     reviews = [e for e in evaluations if e.result is CR.REQUIRES_HUMAN_REVIEW]
@@ -145,11 +157,10 @@ def derive_verdict(evaluations: list, overall: float) -> ComplianceVerdict:
     if not assessed:
         return ComplianceVerdict.INCONCLUSIVE
 
-    # Only a MEDIUM-or-worse failure justifies the headline "non-compliant".
-    # A lone LOW/INFO finding (for example an absent unit sale price) is a
-    # matter for advice, not an enforcement conclusion.
-    material = [e for e in fails if e.severity.rank <= Severity.MEDIUM.rank]
-    if material:
+    critical_fails = [e for e in fails if e.severity is Severity.CRITICAL]
+    high_or_worse = [e for e in fails if e.severity.rank <= Severity.HIGH.rank]
+    severe_enough = bool(critical_fails) or len(high_or_worse) >= NON_COMPLIANT_MIN_HIGH_FAILURES
+    if overall <= NON_COMPLIANT_MAX_SCORE and severe_enough:
         return ComplianceVerdict.NON_COMPLIANT
     if fails or reviews:
         return ComplianceVerdict.REVIEW_REQUIRED

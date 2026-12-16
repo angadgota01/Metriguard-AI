@@ -165,7 +165,7 @@ def test_demo_4_cross_source_discrepancy(ocr_engine, scenarios):
     outcome = run_inspection(_uploads(scenario), ocr_engine=ocr_engine)
 
     assert outcome.comparison is not None, "listing comparison must run"
-    assert outcome.verdict is ComplianceVerdict.NON_COMPLIANT
+    assert outcome.verdict is ComplianceVerdict.REVIEW_REQUIRED
 
     failed = {e.rule_id for e in outcome.engine_result.failures}
     assert "LM-PC-022" in failed, "package/listing inconsistency must be flagged"

@@ -123,16 +123,34 @@ def test_verdicts_reflect_the_worst_outcome():
     ) is ComplianceVerdict.INCONCLUSIVE
 
 
-def test_a_lone_low_severity_failure_does_not_read_as_non_compliant():
-    """A missing unit sale price is a matter for advice, not an enforcement verdict."""
-    verdict = derive_verdict([_Eval(CR.PASS), _Eval(CR.FAIL, Severity.LOW)], 92)
-    assert verdict is ComplianceVerdict.REVIEW_REQUIRED
-    assert verdict is not ComplianceVerdict.NON_COMPLIANT
+def test_a_lone_low_or_medium_failure_does_not_read_as_non_compliant():
+    """A lone LOW or MEDIUM failure routes to REVIEW_REQUIRED, not NON_COMPLIANT."""
+    verdict_low = derive_verdict([_Eval(CR.PASS), _Eval(CR.FAIL, Severity.LOW)], 92)
+    assert verdict_low is ComplianceVerdict.REVIEW_REQUIRED
+    verdict_med = derive_verdict([_Eval(CR.FAIL, Severity.MEDIUM)], 40)
+    assert verdict_med is ComplianceVerdict.REVIEW_REQUIRED
 
 
-def test_a_medium_failure_does_read_as_non_compliant():
+def test_high_score_with_severe_failures_routes_to_review_required():
+    """Even CRITICAL or multiple HIGH failures require review when overall > 50."""
     assert derive_verdict(
-        [_Eval(CR.FAIL, Severity.MEDIUM)], 80
+        [_Eval(CR.FAIL, Severity.CRITICAL)], 60
+    ) is ComplianceVerdict.REVIEW_REQUIRED
+    assert derive_verdict(
+        [_Eval(CR.FAIL, Severity.HIGH), _Eval(CR.FAIL, Severity.HIGH)], 55
+    ) is ComplianceVerdict.REVIEW_REQUIRED
+
+
+def test_low_score_with_severe_failures_is_non_compliant():
+    """NON_COMPLIANT requires overall <= 50 and CRITICAL or >=2 HIGH failures."""
+    assert derive_verdict(
+        [_Eval(CR.FAIL, Severity.HIGH)], 40
+    ) is ComplianceVerdict.REVIEW_REQUIRED
+    assert derive_verdict(
+        [_Eval(CR.FAIL, Severity.HIGH), _Eval(CR.FAIL, Severity.HIGH)], 45
+    ) is ComplianceVerdict.NON_COMPLIANT
+    assert derive_verdict(
+        [_Eval(CR.FAIL, Severity.CRITICAL)], 50
     ) is ComplianceVerdict.NON_COMPLIANT
 
 
