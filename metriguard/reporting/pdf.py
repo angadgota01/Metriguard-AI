@@ -19,7 +19,7 @@ from reportlab.platypus import (
 
 from ..core.config import APP_NAME, APP_TAGLINE
 from ..core.enums import DeclarationField, Severity
-from .data import ReportPayload, status_label
+from .data import ReportPayload, result_label, status_label
 
 logger = logging.getLogger(__name__)
 
@@ -309,7 +309,7 @@ def generate_pdf(payload: ReportPayload) -> bytes:
             Paragraph(f"<b>{c.rule_id}</b><br/>{rule.get('title', '')}", st["cell"]),
             Paragraph(rule.get("legal_reference", ""), st["cell"]),
             Paragraph(c.applicability.replace("_", " ").title(), st["cell"]),
-            Paragraph(c.result.replace("_", " ").title(), st["cell"]),
+            Paragraph(result_label(c.result), st["cell"]),
         ])
     checks_tbl = Table(
         rows, colWidths=[doc.width * 0.34, doc.width * 0.30, doc.width * 0.18, doc.width * 0.18],
@@ -413,11 +413,12 @@ def _violation_block(v, index: int, st: dict, width: float) -> KeepTogether:
                 textColor=colors.white,
             )),
           Paragraph(
-            f"<b>{v.severity}</b>", ParagraphStyle(
+            f"<b>{result_label(v.check_result).upper()} · {v.severity}</b>" if v.check_result else f"<b>{v.severity}</b>",
+            ParagraphStyle(
                 "vs", fontName="Helvetica-Bold", fontSize=8, leading=11,
                 textColor=colors.white, alignment=TA_CENTER,
             ))]],
-        colWidths=[width * 0.78, width * 0.22],
+        colWidths=[width * 0.72, width * 0.28],
     )
     header.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (0, 0), BRAND),
@@ -431,6 +432,7 @@ def _violation_block(v, index: int, st: dict, width: float) -> KeepTogether:
     rows = [
         ("Finding reference", v.ref),
         ("Rule", f"{v.rule_id} — {v.title}"),
+        ("Assessment", result_label(v.check_result)),
         ("Legal reference", v.legal_reference),
         ("Declaration", v.field_label),
         ("Requirement", v.expected),

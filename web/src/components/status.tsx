@@ -58,10 +58,10 @@ export function SeverityBadge({ severity }: { severity: string }) {
 }
 
 const RESULT: Record<string, { tone: Tone; icon: LucideIcon; label: string }> = {
-  PASS: { tone: "green", icon: CheckCircle2, label: "Pass" },
-  FAIL: { tone: "red", icon: XCircle, label: "Fail" },
-  WARNING: { tone: "amber", icon: AlertTriangle, label: "Warning" },
-  REQUIRES_HUMAN_REVIEW: { tone: "amber", icon: HelpCircle, label: "Review" },
+  PASS: { tone: "green", icon: CheckCircle2, label: "Passed" },
+  FAIL: { tone: "red", icon: XCircle, label: "Failed" },
+  WARNING: { tone: "amber", icon: AlertTriangle, label: "For review" },
+  REQUIRES_HUMAN_REVIEW: { tone: "amber", icon: HelpCircle, label: "For review" },
   NOT_APPLICABLE: { tone: "slate", icon: MinusCircle, label: "Not applicable" },
 };
 

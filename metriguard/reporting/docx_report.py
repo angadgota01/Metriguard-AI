@@ -20,7 +20,7 @@ from docx.shared import Inches, Pt, RGBColor
 
 from ..core.config import APP_NAME, APP_TAGLINE
 from ..core.enums import DeclarationField
-from .data import ReportPayload, status_label
+from .data import ReportPayload, result_label, status_label
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +228,7 @@ def generate_docx(payload: ReportPayload) -> bytes:
         _set_cell_text(cells[0], f"{c.rule_id} — {rule.get('title', '')}", size=8)
         _set_cell_text(cells[1], rule.get("legal_reference", ""), size=8)
         _set_cell_text(cells[2], c.applicability.replace("_", " ").title(), size=8)
-        _set_cell_text(cells[3], c.result.replace("_", " ").title(), size=8)
+        _set_cell_text(cells[3], result_label(c.result), size=8)
 
     # ---- 5. Findings -------------------------------------------------------- #
     doc.add_section(WD_SECTION.NEW_PAGE)
@@ -243,7 +243,8 @@ def generate_docx(payload: ReportPayload) -> bytes:
             _set_cell_text(head_tbl.rows[0].cells[0], f"{index}. {v.title}",
                            bold=True, size=10, colour=RGBColor(0xFF, 0xFF, 0xFF))
             _shade(head_tbl.rows[0].cells[1], SEVERITY_HEX.get(v.severity, "5B6068"))
-            para = _set_cell_text(head_tbl.rows[0].cells[1], v.severity, bold=True,
+            badge_text = f"{result_label(v.check_result).upper()} · {v.severity}" if v.check_result else v.severity
+            para = _set_cell_text(head_tbl.rows[0].cells[1], badge_text, bold=True,
                                   size=9, colour=RGBColor(0xFF, 0xFF, 0xFF))
             para.alignment = WD_ALIGN_PARAGRAPH.CENTER
             head_tbl.columns[0].width = Inches(5.0)
@@ -252,6 +253,7 @@ def generate_docx(payload: ReportPayload) -> bytes:
             _kv_table(doc, [
                 ("Finding reference", v.ref),
                 ("Rule", f"{v.rule_id} — {v.title}"),
+                ("Assessment", result_label(v.check_result)),
                 ("Legal reference", v.legal_reference),
                 ("Declaration", v.field_label),
                 ("Requirement", v.expected),

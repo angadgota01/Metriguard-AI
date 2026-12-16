@@ -17,12 +17,14 @@ import { ComponentBars } from "../components/charts";
 import { fmtBytes, fmtDate, fmtPct, titleCase } from "../lib/format";
 
 type TabKey = "summary" | "findings" | "checks" | "declarations" | "ocr" | "remediation" | "comparison" | "reports";
+type FindingFilter = "all" | "passed" | "failed" | "review";
 
 export default function InspectionDetail() {
   const { id } = useParams();
   const location = useLocation();
   const q = useQuery({ queryKey: ["inspection", id], queryFn: () => get<Detail>(`/inspections/${id}`) });
   const [tab, setTab] = useState<TabKey>("summary");
+  const [findingFilter, setFindingFilter] = useState<FindingFilter>("all");
 
   if (q.isLoading) return <Spinner label="Loading inspection" />;
   if (q.error) return <ErrorState error={q.error} />;
@@ -60,13 +62,13 @@ export default function InspectionDetail() {
         </Alert>
       )}
 
-      <VerdictPanel d={d} />
+      <VerdictPanel d={d} onFilterFindings={(f) => { setFindingFilter(f); setTab("findings"); }} />
       <Alerts d={d} />
 
       <div className="mt-6">
         <Tabs tabs={tabs} value={tab} onChange={setTab} />
         {tab === "summary" && <SummaryTab d={d} />}
-        {tab === "findings" && <FindingsTab d={d} />}
+        {tab === "findings" && <FindingsTab d={d} filter={findingFilter} onFilterChange={setFindingFilter} />}
         {tab === "checks" && <ChecksTab d={d} />}
         {tab === "declarations" && <DeclarationsTab d={d} />}
         {tab === "ocr" && <OcrTab d={d} />}
@@ -109,7 +111,7 @@ function HeaderActions({ d, onReports }: { d: Detail; onReports: () => void }) {
   );
 }
 
-function VerdictPanel({ d }: { d: Detail }) {
+function VerdictPanel({ d, onFilterFindings }: { d: Detail; onFilterFindings: (f: FindingFilter) => void }) {
   const m = verdictMeta(d.verdict);
   const band = { green: "border-l-green-600", red: "border-l-red-600", amber: "border-l-amber-500", slate: "border-l-slate-400" }[m.tone as string] ?? "border-l-slate-400";
   return (
@@ -128,15 +130,23 @@ function VerdictPanel({ d }: { d: Detail }) {
         </div>
         <div className="grid grid-cols-2 gap-x-8 gap-y-3 sm:grid-cols-4">
           {[
-            ["Passed", d.counts.pass, "text-green-700"],
-            ["Failed", d.counts.fail, "text-red-700"],
-            ["For review", d.counts.review + d.counts.warning, "text-amber-700"],
-            ["Not applicable", d.counts.na, "text-slate-500"],
-          ].map(([label, n, c]) => (
-            <div key={label as string}>
-              <div className={cx("tnum text-[22px] font-semibold", c as string)}>{n as number}</div>
-              <div className="text-[12px] text-slate-500">{label as string}</div>
-            </div>
+            { label: "Passed", n: d.counts.pass, c: "text-green-700", filter: "passed" as FindingFilter | null },
+            { label: "Failed", n: d.counts.fail, c: "text-red-700", filter: "failed" as FindingFilter | null },
+            { label: "For review", n: d.counts.review + d.counts.warning, c: "text-amber-700", filter: "review" as FindingFilter | null },
+            { label: "Not applicable", n: d.counts.na, c: "text-slate-500", filter: null },
+          ].map(({ label, n, c, filter }) => (
+            filter ? (
+              <button key={label} type="button" onClick={() => onFilterFindings(filter)}
+                className="rounded-md px-2 py-1 -mx-2 -my-1 text-left transition-colors hover:bg-slate-100">
+                <div className={cx("tnum text-[22px] font-semibold", c)}>{n}</div>
+                <div className="text-[12px] text-slate-500">{label}</div>
+              </button>
+            ) : (
+              <div key={label}>
+                <div className={cx("tnum text-[22px] font-semibold", c)}>{n}</div>
+                <div className="text-[12px] text-slate-500">{label}</div>
+              </div>
+            )
           ))}
         </div>
       </div>
@@ -239,36 +249,110 @@ function SummaryTab({ d }: { d: Detail }) {
   );
 }
 
-function FindingsTab({ d }: { d: Detail }) {
-  if (!d.violations.length) return <Card><Empty icon={CheckCircle2} title="No findings" description="Every applicable rule passed." /></Card>;
+function FindingsTab({ d, filter, onFilterChange }: { d: Detail; filter: FindingFilter; onFilterChange: (f: FindingFilter) => void }) {
+  const checkByRule = useMemo(() => new Map(d.checks.map((c) => [c.rule_id, c])), [d.checks]);
+  const passedChecks = useMemo(() => d.checks.filter((c) => c.result === "PASS"), [d.checks]);
+  const filteredViolations = useMemo(() => {
+    if (filter === "all") return d.violations;
+    if (filter === "failed") return d.violations.filter((v) => checkByRule.get(v.rule_id)?.result === "FAIL");
+    if (filter === "review") {
+      return d.violations.filter((v) => {
+        const res = checkByRule.get(v.rule_id)?.result;
+        return res === "REQUIRES_HUMAN_REVIEW" || res === "WARNING";
+      });
+    }
+    return [];
+  }, [d.violations, checkByRule, filter]);
+
+  const filterButtons: { key: FindingFilter; label: string; count: number; activeCls: string }[] = [
+    { key: "all", label: "All findings", count: d.violations.length, activeCls: "bg-slate-900 text-white border-slate-900" },
+    { key: "passed", label: "Passed", count: d.counts.pass, activeCls: "bg-green-700 text-white border-green-700" },
+    { key: "failed", label: "Failed", count: d.counts.fail, activeCls: "bg-red-700 text-white border-red-700" },
+    { key: "review", label: "For review", count: d.counts.review + d.counts.warning, activeCls: "bg-amber-600 text-white border-amber-600" },
+  ];
+
   return (
     <div className="space-y-3">
-      {d.violations.map((v) => (
-        <Card key={v.id}>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <SeverityBadge severity={v.severity} />
-                <ViolationStatusBadge status={v.status} />
-                <span className="font-mono text-[12px] text-slate-500">{v.rule_id} · {v.legal_reference}</span>
+      <div className="flex flex-wrap items-center gap-2">
+        {filterButtons.map((b) => {
+          const active = filter === b.key;
+          return (
+            <button
+              key={b.key}
+              type="button"
+              onClick={() => onFilterChange(b.key)}
+              className={cx(
+                "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-[13px] font-medium transition-colors",
+                active ? b.activeCls : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50",
+              )}
+            >
+              <span>{b.label}</span>
+              <span className={cx("tnum rounded px-1.5 py-0.5 text-[11px]", active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600")}>
+                {b.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {filter === "passed" ? (
+        passedChecks.length ? (
+          <div className="space-y-3">
+            {passedChecks.map((c) => (
+              <Card key={c.id}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <ResultBadge result={c.result} />
+                  <span className="font-mono text-[12px] text-slate-500">{c.rule_id} · {c.legal_reference}</span>
+                  <span className="text-[12px] text-slate-400">· {c.category}</span>
+                </div>
+                <h3 className="mt-2 text-[14.5px] font-semibold">{c.title}</h3>
+                <p className="mt-1 text-[13px] text-slate-600">{c.reason}</p>
+                {c.detected && (
+                  <div className="mt-3 rounded-md bg-slate-50 px-3 py-2">
+                    <div className="text-[11.5px] text-slate-500">Detected</div>
+                    <div className="text-[13px] text-slate-800">{c.detected}</div>
+                  </div>
+                )}
+              </Card>
+            ))}
+          </div>
+        ) : (
+          <Card><Empty icon={CheckCircle2} title="No passed checks" description="No rules passed in this inspection." /></Card>
+        )
+      ) : !filteredViolations.length ? (
+        <Card><Empty icon={CheckCircle2} title="No findings" description={filter === "all" ? "Every applicable rule passed." : `No ${filter === "failed" ? "failed" : "for review"} findings in this inspection.`} /></Card>
+      ) : (
+        filteredViolations.map((v) => {
+          const checkResult = checkByRule.get(v.rule_id)?.result;
+          return (
+            <Card key={v.id}>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {checkResult && <ResultBadge result={checkResult} />}
+                    <SeverityBadge severity={v.severity} />
+                    <ViolationStatusBadge status={v.status} />
+                    <span className="font-mono text-[12px] text-slate-500">{v.rule_id} · {v.legal_reference}</span>
+                  </div>
+                  <h3 className="mt-2 text-[14.5px] font-semibold">{v.title}</h3>
+                  <p className="mt-1 text-[13px] text-slate-600">{v.reason}</p>
+                </div>
+                <Link to={`/findings/${v.id}`}><Button size="sm">Review<ArrowRight className="size-3.5" /></Button></Link>
               </div>
-              <h3 className="mt-2 text-[14.5px] font-semibold">{v.title}</h3>
-              <p className="mt-1 text-[13px] text-slate-600">{v.reason}</p>
-            </div>
-            <Link to={`/findings/${v.id}`}><Button size="sm">Review<ArrowRight className="size-3.5" /></Button></Link>
-          </div>
-          <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_1fr_auto]">
-            <div className="rounded-md bg-slate-50 px-3 py-2"><div className="text-[11.5px] text-slate-500">Expected</div><div className="text-[13px] text-slate-800">{v.expected || "—"}</div></div>
-            <div className="rounded-md bg-slate-50 px-3 py-2"><div className="text-[11.5px] text-slate-500">Detected</div><div className="text-[13px] text-slate-800">{v.detected || "—"}</div></div>
-            <div className="flex gap-2">
-              {v.evidence.filter((e) => e.has_crop).slice(0, 2).map((e) => (
-                <img key={e.id} src={`/api/inspections/${d.id}/evidence/${e.id}`} alt={e.caption} title={e.caption}
-                  className="h-16 max-w-40 rounded border border-slate-200 bg-white object-contain" />
-              ))}
-            </div>
-          </div>
-        </Card>
-      ))}
+              <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_1fr_auto]">
+                <div className="rounded-md bg-slate-50 px-3 py-2"><div className="text-[11.5px] text-slate-500">Expected</div><div className="text-[13px] text-slate-800">{v.expected || "—"}</div></div>
+                <div className="rounded-md bg-slate-50 px-3 py-2"><div className="text-[11.5px] text-slate-500">Detected</div><div className="text-[13px] text-slate-800">{v.detected || "—"}</div></div>
+                <div className="flex gap-2">
+                  {v.evidence.filter((e) => e.has_crop).slice(0, 2).map((e) => (
+                    <img key={e.id} src={`/api/inspections/${d.id}/evidence/${e.id}`} alt={e.caption} title={e.caption}
+                      className="h-16 max-w-40 rounded border border-slate-200 bg-white object-contain" />
+                  ))}
+                </div>
+              </div>
+            </Card>
+          );
+        })
+      )}
     </div>
   );
 }

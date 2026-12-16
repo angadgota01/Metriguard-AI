@@ -50,6 +50,7 @@ class ViolationPayload:
     confidence: float
     legal_reference: str
     recommended_action: str
+    check_result: str = ""
     evidence: list[Evidence] = field(default_factory=list)
     decisions: list[ReviewDecision] = field(default_factory=list)
 
@@ -142,6 +143,7 @@ def build_report_payload(inspection_id: int, *, generated_by: str = "") -> Repor
             ).scalars()
         )
 
+        check_by_rule = {c.rule_id: c.result for c in checks}
         violations: list[ViolationPayload] = []
         for row in violation_rows:
             rule = get_rule(row.rule_id) or {}
@@ -163,6 +165,7 @@ def build_report_payload(inspection_id: int, *, generated_by: str = "") -> Repor
                     confidence=row.confidence,
                     legal_reference=row.legal_reference or rule.get("legal_reference", ""),
                     recommended_action=row.recommended_action,
+                    check_result=check_by_rule.get(row.rule_id, ""),
                     evidence=list(row.evidence),
                     decisions=sorted(row.decisions, key=lambda d: d.created_at),
                 )
@@ -197,3 +200,13 @@ def status_label(status: str) -> str:
         return ViolationStatus(status).label
     except ValueError:
         return status
+
+
+def result_label(result: str) -> str:
+    return {
+        CheckResult.PASS.value: "Passed",
+        CheckResult.FAIL.value: "Failed",
+        CheckResult.REQUIRES_HUMAN_REVIEW.value: "For review",
+        CheckResult.WARNING.value: "For review",
+        CheckResult.NOT_APPLICABLE.value: "Not applicable",
+    }.get(result, result.replace("_", " ").title() if result else "—")
