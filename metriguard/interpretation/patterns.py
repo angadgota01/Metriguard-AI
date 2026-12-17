@@ -179,7 +179,7 @@ RE_IMPORTER = re.compile(
 )
 
 RE_COUNTRY_OF_ORIGIN = re.compile(
-    r"(?:country\s*of\s*origin|made\s*in|product\s*of|origin)\s*[:\-]?\s*"
+    r"\b(?:country\s*of\s*origin|made\s*in|product\s*of|origin)\b\s*[:\-]?\s*"
     r"(?P<country>[A-Za-z][A-Za-z .\-]{2,40})",
     re.IGNORECASE,
 )
@@ -209,18 +209,18 @@ RE_PHONE = re.compile(
 RE_MFG_DATE = re.compile(
     r"(?:mfg|mfd|manufactured|manufacturing|date\s*of\s*mfg|mfg\.?\s*date|packed\s*on|"
     r"date\s*of\s*packing|pkd\.?\s*code|pkd)\s*"
-    r"(?:date|on)?\s*[:\-.]?\s*(?P<value>[0-9A-Za-z][0-9A-Za-z /\-.]{3,24})",
+    r"(?:date|on)?\s*[:\-.]{0,3}\s*(?P<value>[0-9A-Za-z][0-9A-Za-z /\-.]{3,24})",
     re.IGNORECASE,
 )
 
 RE_BEST_BEFORE = re.compile(
     r"(?:best\s*before|use\s*by|expiry|exp\.?\s*date|expires\s*on|best\s*used\s*before)"
-    r"\s*[:\-.]?\s*(?P<value>[0-9A-Za-z][0-9A-Za-z /\-.]{2,40})",
+    r"\s*[:\-.]{0,3}\s*(?P<value>[0-9A-Za-z][0-9A-Za-z /\-.]{2,40})",
     re.IGNORECASE,
 )
 
 RE_IMPORT_DATE = re.compile(
-    r"(?:date\s*of\s*import|imported\s*on|import\s*date)\s*[:\-.]?\s*"
+    r"(?:date\s*of\s*import|imported\s*on|import\s*date)\s*[:\-.]{0,3}\s*"
     r"(?P<value>[0-9A-Za-z][0-9A-Za-z /\-.]{3,24})",
     re.IGNORECASE,
 )

@@ -454,11 +454,13 @@ def _extract_entities(ctxs: list[_Context], result: ExtractionResult) -> None:
     _extract_addresses(ctxs, result)
 
 
+_RE_PIN_CODE = re.compile(r"\b\d{3}\s?\d{3}\b")
+
 _ADDRESS_HINT = re.compile(
     r"\b(?:plot|road|rd\.?|street|st\.?|lane|nagar|colony|sector|phase|block|"
     r"industrial|estate|midc|district|dist\.?|taluk|village|po\b|p\.o\.|"
-    r"pin\b|pin\s*code|india|floor|building|tower|centre|center|parel|mumbai|delhi|"
-    r"bengaluru|bangalore|chennai|kolkata|hyderabad|pune|no\.?\s*\d)\b|\b\d{3}\s?\d{3}\b",
+    r"pin\b|pin\s*code|india|floor|building|tower|parel|mumbai|delhi|"
+    r"bengaluru|bangalore|chennai|kolkata|hyderabad|pune|no\.?\s*\d)\b|" + _RE_PIN_CODE.pattern,
     re.IGNORECASE,
 )
 
@@ -499,9 +501,12 @@ def extract_missing_addresses(pages: list[PageOcr], result: ExtractionResult) ->
         pool = same_page or address_ctxs
         if same_page and anchor.ref:
             below = [ctx for ctx in same_page if ctx.primary.line_index > anchor.ref.ocr_index]
-            chosen = min(below or same_page, key=lambda c: abs(c.primary.line_index - anchor.ref.ocr_index))
+            chosen = min(
+                below or same_page,
+                key=lambda c: (0 if _RE_PIN_CODE.search(c.text) else 1, abs(c.primary.line_index - anchor.ref.ocr_index)),
+            )
         else:
-            chosen = pool[0]
+            chosen = min(pool, key=lambda c: 0 if _RE_PIN_CODE.search(c.text) else 1)
         result.fields[addr_field] = FieldCandidate(
             value=P.normalize_text(chosen.text),
             normalized_value=P.normalize_text(chosen.text).lower(),
@@ -538,7 +543,7 @@ def _extract_addresses(ctxs: list[_Context], result: ExtractionResult) -> None:
         ]
         chosen = min(
             below or same_page,
-            key=lambda c: abs(c.primary.line_index - anchor.ref.ocr_index),
+            key=lambda c: (0 if _RE_PIN_CODE.search(c.text) else 1, abs(c.primary.line_index - anchor.ref.ocr_index)),
         )
         result.fields[addr_field] = FieldCandidate(
             value=P.normalize_text(chosen.text),
@@ -712,6 +717,7 @@ def _extract_dates(ctxs: list[_Context], result: ExtractionResult) -> None:
         (P.RE_BEST_BEFORE, DF.BEST_BEFORE, 0.90),
         (P.RE_IMPORT_DATE, DF.IMPORT_DATE, 0.88),
     ]
+    cands_by_field: dict[DF, list[FieldCandidate]] = {}
     for regex, field, base in specs:
         cands = []
         for ctx in ctxs:
@@ -739,8 +745,21 @@ def _extract_dates(ctxs: list[_Context], result: ExtractionResult) -> None:
                     is_adjacent=ctx.is_adjacent,
                 )
             )
+        cands_by_field[field] = cands
         if best := _best(cands):
             result.fields[field] = best
+
+    # If BEST_BEFORE and MANUFACTURE_DATE landed on the exact same value/box,
+    # prefer a distinct parsed date candidate for BEST_BEFORE when available.
+    bb = result.fields.get(DF.BEST_BEFORE)
+    mfg = result.fields.get(DF.MANUFACTURE_DATE)
+    if bb and mfg and bb.normalized_value and bb.normalized_value == mfg.normalized_value:
+        alt = [
+            c for c in cands_by_field.get(DF.BEST_BEFORE, [])
+            if c.normalized_value and c.normalized_value != mfg.normalized_value
+        ]
+        if best_alt := _best(alt):
+            result.fields[DF.BEST_BEFORE] = best_alt
 
     # "Packed on" feeds the packing-date field as well as manufacture date.
     if DF.MANUFACTURE_DATE in result.fields:

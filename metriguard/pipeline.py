@@ -545,7 +545,16 @@ def _apply_vision_fields(outcome: InspectionOutcome) -> None:
 
             display_value = value
             norm_value = value.lower()
-            if f is DF.RETAIL_SALE_PRICE:
+            if f in (DF.MANUFACTURE_DATE, DF.PACKING_DATE, DF.IMPORT_DATE, DF.BEST_BEFORE):
+                parsed_dt, _ = P.parse_date_value(value)
+                has_rel = f is DF.BEST_BEFORE and bool(
+                    re.search(r"\b(?:month|months|year|years|days?)\b", value, re.IGNORECASE)
+                )
+                if parsed_dt is None and not has_rel:
+                    continue
+                if parsed_dt is not None:
+                    norm_value = parsed_dt.isoformat()
+            elif f is DF.RETAIL_SALE_PRICE:
                 m_price = re.search(r"\d[\d,]*(?:\.\d{1,2})?", value)
                 amount = P.normalize_number(m_price.group(0)) if m_price else None
                 if amount is None or amount <= 0:
