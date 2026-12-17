@@ -36,7 +36,7 @@ from .interpretation.classifier import Classification, classify
 from .interpretation.ecommerce import ListingComparison, compare_sources, extract_listing
 from .interpretation.extractor import (
     ExtractionResult, PageOcr, extract_declarations, extract_missing_addresses,
-    reconcile_swapped_dates,
+    reconcile_future_mfg_date, reconcile_swapped_dates,
 )
 from .interpretation.llm import LlmAssistResult, apply_llm_assist
 from .ml.field_retriever import apply_custom_field_retriever
@@ -416,6 +416,7 @@ def run_inspection(
             outcome.warnings.append(f"ML field assist unavailable: {outcome.llm.error}")
 
     reconcile_swapped_dates(outcome.extraction)
+    reconcile_future_mfg_date(outcome.extraction, ocr_pages)
     extract_missing_addresses(ocr_pages, outcome.extraction)
 
     listing_pages = [

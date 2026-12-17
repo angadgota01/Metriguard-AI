@@ -15,6 +15,7 @@ Matching runs in two passes per field:
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 import re
 from dataclasses import dataclass, field as dc_field
 
@@ -773,6 +774,141 @@ def _extract_dates(ctxs: list[_Context], result: ExtractionResult) -> None:
         ]
         if best_alt := _best(alt):
             result.fields[DF.BEST_BEFORE] = best_alt
+
+    _pair_shifted_date_column(pages_from_ctxs(ctxs), result)
+
+
+def pages_from_ctxs(ctxs: list[_Context]) -> list[PageOcr]:
+    seen: dict[str, PageOcr] = {}
+    for ctx in ctxs:
+        seen.setdefault(ctx.page.image_key, ctx.page)
+    return list(seen.values())
+
+
+def _is_date_value_box(box: OcrBox) -> tuple[date, str, str] | None:
+    """Return (parsed_date, fmt, cleaned_text) if ``box`` is a standalone date box."""
+    txt = P.normalize_text(box.text)
+    if not txt or len(txt) > 36:
+        return None
+    if P.RE_PRICE_CURRENCY.search(txt) or P.RE_MRP_LABELLED.search(txt):
+        return None
+    parsed, fmt = P.parse_date_value(txt)
+    if parsed is None:
+        return None
+    return parsed, fmt, txt
+
+
+def _pair_shifted_date_column(pages: list[PageOcr], result: ExtractionResult) -> None:
+    """Align stacked date labels (MFG/PKD, USE BY) with a shifted date column to their right."""
+    for page in pages:
+        mfg_labels = [
+            b for b in page.boxes
+            if re.search(r"\b(?:mfg|mfd|pkd|packed\s*on|date\s*of\s*packing)\b", b.text, re.IGNORECASE)
+            and not _is_date_value_box(b)
+        ]
+        bb_labels = [
+            b for b in page.boxes
+            if re.search(r"\b(?:best\s*before|use\s*by|expiry|exp\.?\s*date)\b", b.text, re.IGNORECASE)
+            and not _is_date_value_box(b)
+        ]
+        if not mfg_labels or not bb_labels:
+            continue
+        lbl_mfg = mfg_labels[0]
+        lbl_bb = bb_labels[0]
+        # Labels must be stacked in the same left-hand column.
+        if abs(lbl_mfg.bbox[0] - lbl_bb.bbox[0]) > max(60, lbl_mfg.width):
+            continue
+        labels = sorted([(lbl_mfg, DF.MANUFACTURE_DATE), (lbl_bb, DF.BEST_BEFORE)], key=lambda x: x[0].bbox[1])
+        lbl_x2 = max(lbl_mfg.bbox[2], lbl_bb.bbox[2])
+        lbl_y1 = labels[0][0].bbox[1]
+        lbl_y2 = labels[-1][0].bbox[3]
+        row_span = max(24, lbl_y2 - lbl_y1)
+
+        date_boxes = []
+        for b in page.boxes:
+            parsed_info = _is_date_value_box(b)
+            if not parsed_info:
+                continue
+            bx1, by1, bx2, by2 = b.bbox
+            if bx1 >= lbl_x2 - 4 and (bx1 - lbl_x2) <= max(250, row_span * 5):
+                if by2 >= lbl_y1 - row_span * 1.5 and by1 <= lbl_y2 + row_span * 1.5:
+                    date_boxes.append((b, *parsed_info))
+        date_boxes.sort(key=lambda item: item[0].bbox[1])
+        if len(date_boxes) < 2:
+            continue
+
+        # Take the two closest date boxes in the same x-column.
+        d0, d1 = date_boxes[0], date_boxes[1]
+        if abs(d0[0].bbox[0] - d1[0].bbox[0]) > 80:
+            continue
+        if d0[1] > d1[1] and labels[0][1] is DF.MANUFACTURE_DATE:
+            continue
+
+        for (lbl, field), (box, parsed, fmt, txt) in zip(labels, (d0, d1)):
+            existing = result.fields.get(field)
+            if existing is not None and not existing.is_adjacent:
+                continue
+            result.fields[field] = FieldCandidate(
+                value=txt,
+                normalized_value=parsed.isoformat(),
+                confidence=round(min(0.92, 0.85 * (0.55 + 0.45 * box.confidence)), 4),
+                ref=SourceRef(
+                    image_key=page.image_key, ocr_index=box.line_index,
+                    bbox=box.bbox, raw_text=box.text, ocr_confidence=box.confidence,
+                ),
+                note=f"Matched from aligned date column ({fmt}).",
+                is_adjacent=True,
+            )
+
+
+def reconcile_future_mfg_date(result: ExtractionResult, pages: list[PageOcr]) -> bool:
+    """If MANUFACTURE_DATE is in the future and BEST_BEFORE is missing, recover earlier date."""
+    mfg = result.fields.get(DF.MANUFACTURE_DATE)
+    if mfg is None or result.has(DF.BEST_BEFORE):
+        return False
+    mfg_date, mfg_fmt = P.parse_date_value(mfg.value)
+    if mfg_date is None or mfg_date <= date.today() + timedelta(days=30):
+        return False
+
+    # Look for an earlier valid date box on the package (preferring the same page/column).
+    candidates = []
+    for page in pages:
+        if page.category == "ECOMMERCE_LISTING":
+            continue
+        for box in page.boxes:
+            parsed_info = _is_date_value_box(box)
+            if not parsed_info:
+                continue
+            d, fmt, txt = parsed_info
+            if d < mfg_date and d <= date.today() + timedelta(days=30):
+                same_page = 0 if (mfg.ref and page.image_key == mfg.ref.image_key) else 1
+                candidates.append((same_page, box, d, fmt, txt))
+    if not candidates:
+        return False
+    _, best_box, best_d, best_fmt, best_txt = min(candidates, key=lambda item: (item[0], -item[2].toordinal()))
+    page_key = mfg.ref.image_key if mfg.ref else pages[0].image_key
+    result.fields[DF.BEST_BEFORE] = FieldCandidate(
+        value=mfg.value,
+        normalized_value=mfg_date.isoformat(),
+        confidence=mfg.confidence,
+        source=mfg.source,
+        ref=mfg.ref,
+        note=f"Future date '{mfg.value}' reassigned to Best Before ({mfg_fmt}).",
+        is_adjacent=mfg.is_adjacent,
+    )
+    result.fields[DF.MANUFACTURE_DATE] = FieldCandidate(
+        value=best_txt,
+        normalized_value=best_d.isoformat(),
+        confidence=0.80,
+        source=ExtractionSource.REGEX,
+        ref=SourceRef(
+            image_key=page_key, ocr_index=best_box.line_index,
+            bbox=best_box.bbox, raw_text=best_box.text, ocr_confidence=best_box.confidence,
+        ),
+        note=f"Recovered earlier manufacture/packing date ({best_fmt}).",
+        is_adjacent=True,
+    )
+    return True
 
     # "Packed on" feeds the packing-date field as well as manufacture date.
     if DF.MANUFACTURE_DATE in result.fields:
