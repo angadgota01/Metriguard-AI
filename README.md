@@ -60,7 +60,7 @@ New in the interface:
 | --- | --- |
 | **OCR evidence viewer** | Every recognised line is drawn on the photograph; hovering a line highlights its box. Raw readings are shown beside their domain repairs. |
 | **Remediation planner** | Tick findings to re-score live, see per-finding point gains, and download a drafted compliant declaration block. Works for any recorded inspection, not only fresh ones. |
-| **Findings queue** | Filter by status and severity, read the evidence chain, attach field photographs and record decisions, all on one screen. |
+| **Findings queue & filters** | Filter inspection checks by **All findings**, **Passed**, **Failed**, and **For review** with explicit outcome badges; read the evidence chain, attach field photographs and record decisions, all on one screen. |
 | **Analytics** | Ninety-day activity, indicator components, a severity × requirement-category heat table and per-rule pass rates. |
 | **Administration** | Users, the audit trail, the role-permission matrix, demonstration data controls and runtime configuration. |
 
@@ -72,7 +72,7 @@ New in the interface:
 | **Reliability gate** | Scores how much of the OCR output reads as plausible label text. Below the threshold (`OCR_PLAUSIBILITY_MIN`, default 45%), no finding of non-compliance is asserted: failures become review items and the verdict is **Inconclusive, re-photograph**. | `metriguard/pipeline.py` |
 | **Real-products dataset** | `import_json_front.py` / `import_json_back.py` download about 200 real photographs of Indian packaged products, with crowd-sourced ground truth, from Open Food Facts. Any of them can be loaded into a live inspection. | *New inspection → Real products* |
 | **Field benchmark** | Runs the live pipeline over the whole dataset and reports readability, brand recall, net-quantity accuracy and reliability-gate behaviour, with an A/B comparison of OCR engines. | *Field benchmark*, `scripts/run_benchmark.py` |
-| **Pluggable OCR engines** | The custom MLP engine stays the default (offline, trained from scratch). RapidOCR (PP-OCR) is an optional extra that is far more robust on real phone photos. | `metriguard/perception/ocr_engine.py`, `requirements-extras.txt` |
+| **Pluggable OCR engines** | Online **Gemini vision** with **Groq** fallback is the default for live web inspections. The custom MLP engine (`CustomMlOcrEngine`) and RapidOCR (PP-OCR) run offline for tests and field benchmarks. | `metriguard/perception/gemini_engine.py`, `metriguard/perception/ocr_engine.py`, `requirements-extras.txt` |
 | **Risk-based targeting** | Manufacturers ranked by compliance gap, severity, repeat breaches and recency, with an explanation for each entity and a priority queue. | *Risk targeting* |
 
 ---
@@ -140,24 +140,28 @@ and **OCR evidence** tabs.
 > and the field-retrieval model are custom-trained locally from scratch and run
 > completely offline.
 
-### Recommended: Gemini vision
+### Required for web inspections: Gemini / Groq vision
 
-Put a Gemini API key in `.env` (get one at <https://aistudio.google.com/apikey>):
+Put your API keys in `.env` (get a Gemini key at <https://aistudio.google.com/apikey>):
 
 ```
 GEMINI_API_KEY=your-key
 MODEL=gemini-3.5-flash-lite
+GROQ_API_KEY=your-groq-key
+GROQ_MODEL=qwen/qwen3.8-27b
 ```
 
-Restart the server. Gemini becomes the default reading engine: it transcribes
-every line with its position on the photograph and reads the declaration
-fields directly. A field is accepted only if it also appears in Gemini's own
-transcription, and compliance is still decided by the rule engine.
+Restart the server. Live web inspections default to **Gemini vision with Groq fallback**:
+the model transcribes every line with its position on the photograph and reads the
+declaration fields directly. A field is accepted only if it also appears in the
+model's own transcription, and compliance is still decided by the deterministic rule
+engine. (To enable the offline local engines in the web UI as well, set
+`ALLOW_LOCAL_ENGINES=true`.)
 
-### Optional: real products, second OCR engine, field benchmark
+### Optional: real products, offline OCR engine, field benchmark
 
 ```bash
-# Optional pretrained OCR engine (--no-deps is required, see the file header)
+# Pretrained OCR engine (--no-deps is required, see the file header)
 pip install --no-deps -r requirements-extras.txt
 
 # Download ~200 real Indian packaged-product photos from Open Food Facts
@@ -201,10 +205,10 @@ python --version          # must print Python 3.14.x
 pip install --upgrade pip
 pip install -r requirements.txt
 
-# 5. (Optional) configure the LLM assist
+# 5. Configure online vision keys (Gemini + Groq fallback)
 cp .env.example .env
-#    edit .env and set PROVIDER=gemini plus GEMINI_API_KEY=...
-#    leave PROVIDER=none to run entirely offline
+#    edit .env and set GEMINI_API_KEY=... and/or GROQ_API_KEY=...
+#    (set ALLOW_LOCAL_ENGINES=true to also expose offline local OCR in the web UI)
 
 # 6. Build the web client (Node.js 20+)
 cd web && npm install && npm run build && cd ..
@@ -292,16 +296,15 @@ Assign each staged photograph to the panel it shows. Photographs marked **Front*
 **MRP close-up** are treated as the principal display panel for the placement check
 under Rule 8(1); a warning appears if none is.
 
-### Step 2 · Particulars and options
+### Step 2 · Particulars
 
 - **Location and remarks** appear in the report.
 - **OCR engine** — the custom MLP (default) or RapidOCR when installed.
-- **Extraction assist model** — optional, off by default. It may only propose values
-  that appear verbatim in the OCR text and never decides compliance.
+- **Online engine** — You can also select an online model for **OCR** and **verification** (Gemini vision with Groq fallback)
+  (set `GEMINI_API_KEY` and/or `GROQ_API_KEY` in `.env`).
 - **Physical calibration (Rule 7)** — a photograph has no physical scale, so without
   calibration the font-size check returns *field verification required*. Supply the
-  package dimensions and the form shows, live, the principal display panel area and
-  the Table I minimum character height that will apply.
+  package dimensions when known to evaluate Rule 7 Table-I in millimetres.
 
 ### Step 3 · Run the analysis
 
@@ -312,9 +315,8 @@ and these tabs:
 | Tab | What it shows |
 | --- | --- |
 | **Summary** | Indicator components and how the score was computed, product particulars and classification evidence, photographs with quality metrics |
-| **Findings** | Each finding with severity, requirement, detection, recommended action and its evidence crop |
-| **Rule checks** | Every rule, whether it applied and why, and its outcome |
-| **Declarations** | All extracted declaration fields with value, confidence and provenance |
+| **Findings** | Filter by **All findings**, **Passed**, **Failed**, and **For review** (or click the verdict counts above); each finding shows its **Passed** / **Failed** / **For review** badge, severity, requirement, detection, recommended action and evidence crop |
+| **Declarations** | All extracted declaration fields with value, confidence and OCR text |
 | **OCR evidence** | The photograph with every recognised line boxed; raw vs repaired text; image quality |
 | **Remediation** | What-if re-scoring for selected corrections, plus a drafted compliant declaration block (PNG/TXT) |
 | **Cross-source** | Package vs e-commerce listing comparison, when a listing screenshot was supplied |
@@ -336,7 +338,8 @@ audit trail.
 
 From the inspection page or **Reports**, produce a **PDF** or an **editable DOCX**
 containing inspection particulars, the score breakdown, every declaration, the
-rule-by-rule assessment, each finding with its evidence crop, review decisions,
+rule-by-rule assessment (labelled **Passed**, **Failed**, **For review**, or **Not applicable**),
+each finding with its assessment and severity, evidence crop, review decisions,
 photographs, a signature block and the legal disclaimer. Reports are archived.
 
 ---
@@ -497,20 +500,19 @@ mid-grey, skew penalty, and a weighted composite with human-readable issues.
 ### Stage 2 — Interpretation
 
 **Extraction** ([`interpretation/extractor.py`](metriguard/interpretation/extractor.py))
-runs two passes per field:
-
-1. **Inline** — label and value in one OCR box (`"MRP Rs. 249.00"`)
-2. **Adjacent** — label in one box, value in the next 1–2 (`"Net Quantity:"` / `"500 g"`)
-
+runs inline and spatially aligned row/column passes per field, pairing stacked labels
+with adjacent value columns even on rotated or slightly shifted print blocks, and
+automatically reconciling inverted manufacture/expiry dates for human review.
 Confidence blends pattern strength with OCR confidence and penalises adjacency.
 **Every extracted value keeps a pointer to the exact OCR box it came from** — that
 provenance is what makes the evidence chain real.
 
 The regex library ([`interpretation/patterns.py`](metriguard/interpretation/patterns.py))
 is tuned for Indian labels: `₹`/`Rs.`/`Rs`/`INR`, all the abbreviations of
-"manufactured" (`Mfd`, `Mfg`, `Manf`, `MFD BY`), 1800-series toll-free numbers, +91
-mobiles, Indian digit grouping (`1,20,000`), and OCR digit confusions (`O`→`0`,
-`l`/`I`→`1`).
+"manufactured" (`Mfd`, `Mfg`, `Manf`, `MFD BY`, `PKD.`), 1800-series toll-free and
+spaced +91 mobile numbers, Indian digit grouping (`1,20,000`), spaced 6-digit PIN
+codes, and guards against street names (`100 Feet Road`) or nutrition values being
+misread as quantities or prices.
 
 **Classification** ([`interpretation/classifier.py`](metriguard/interpretation/classifier.py))
 uses weighted keyword evidence across 8 categories. Confidence accounts for both
@@ -551,8 +553,11 @@ Pass counts full, human-review counts **half** (a question is not a proven defec
 failure counts zero, and inapplicable rules are excluded. A severity penalty is then
 subtracted so one CRITICAL failure is not averaged away by many passes.
 
-A lone LOW-severity failure yields `REVIEW REQUIRED`, not `NON-COMPLIANT` — a missing
-unit sale price is a matter for advice, not an enforcement conclusion.
+`NON_COMPLIANT` is issued conservatively: it requires an overall score `≤ 50.0` **and**
+either at least one `CRITICAL` failure or at least two `HIGH`-or-worse failures.
+All other failure cases (e.g. a lone `HIGH` or `MEDIUM` failure, or higher-scoring
+labels) route to `REVIEW REQUIRED` so borderline detections are verified by an officer
+rather than asserted as violations.
 
 ### Data model
 
@@ -676,7 +681,8 @@ All settings come from the environment, then `.env`, then defaults (see
 | `SESSION_SECRET` | Key that signs session cookies. If unset, a random key is generated once and stored in `data/.session_secret` (never commit it). |
 | `DATABASE_URL` | SQLite by default; any SQLAlchemy URL (e.g. PostgreSQL) for persistence across redeploys |
 | `SEED_DEMO_DATA` | `true` seeds the demonstration accounts and scenarios on first start |
-| `PROVIDER`, `MODEL`, `GEMINI_API_KEY` | Optional extraction assist |
+| `GEMINI_API_KEY`, `GROQ_API_KEY`, `MODEL`, `GROQ_MODEL` | Online vision engines (Gemini primary, Groq fallback) |
+| `ALLOW_LOCAL_ENGINES` | Set `true` to also allow offline local OCR engines in the web app |
 
 `packages.txt` lists the two apt packages (`libgl1`, `libglib2.0-0`) OpenCV needs on
 slim Linux images.
@@ -771,7 +777,8 @@ metriguard-ai/
 │   │
 │   ├── perception/
 │   │   ├── preprocessing.py        # Resize, deskew, enhance + inverse transform
-│   │   ├── ocr_engine.py           # Engine abstraction: custom MLP + optional RapidOCR
+│   │   ├── ocr_engine.py           # Engine abstraction: Gemini/Groq, custom MLP + RapidOCR
+│   │   ├── gemini_engine.py        # Gemini vision + Groq fallback engine
 │   │   ├── ocr_correction.py       # Domain-lexicon OCR repair + text plausibility (gate)
 │   │   └── quality.py              # Blur, contrast, brightness, skew, contrast
 │   │
@@ -876,7 +883,7 @@ microservice estate.
 - ✅ Full evidence chain with crops from the original photograph
 - ✅ Human review — confirm / dismiss / field-verify / comment / attach evidence
 - ✅ Transparent 4-component compliance score
-- ✅ Dashboard, analytics, history, product profiles — all database-driven
+- ✅ Dashboard, analytics, history, product profiles, risk-based targeting — all database-driven
 - ✅ PDF and editable DOCX reports with embedded evidence
 - ✅ Role-based access control, bcrypt auth, full audit trail
 - ✅ 5 demo scenarios running through the live pipeline
@@ -991,7 +998,6 @@ microservice estate.
 **Longer term**
 
 - Integration with enforcement case management
-- Manufacturer compliance scorecards and risk-based inspection targeting
 - Marketplace API integrations for continuous listing monitoring
 - Multi-jurisdiction rule packs beyond LMPC 2011
 
