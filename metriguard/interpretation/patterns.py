@@ -22,7 +22,7 @@ from datetime import date
 _DIGIT_LOOKALIKES = str.maketrans({"O": "0", "o": "0", "l": "1", "I": "1", "|": "1", "S": "5"})
 
 CURRENCY_TOKENS = ("₹", "rs", "rs.", "inr", "rupees", "rupee")
-_RUPEE_PREFIX = r"(?:₹|rs\.?|inr|rupees?)"
+_RUPEE_PREFIX = r"(?:₹|\b(?:rs\.?|inr|rupees?))"
 
 #: Abbreviated month names, used by both date parsing and the date-lookalike
 #: guard that stops "Mfg Date: 03/2026" being read as a manufacturer name.
@@ -200,7 +200,8 @@ RE_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 
 #: Indian consumer-care numbers: 1800-series toll-free, +91 mobiles, landlines.
 RE_PHONE = re.compile(
-    r"(?:(?:\+?91[\-\s]?)?[6-9]\d{9}"
+    r"(?:(?:\+?91[\-\s]?)?[6-9]\d{4}[\-\s]?\d{5}"
+    r"|\b(?:\+?91[\-\s]?)?[6-9]\d{2}[\-\s]?\d{3}[\-\s]?\d{4}"
     r"|1800[\-\s]?\d{2,4}[\-\s]?\d{3,4}[\-\s]?\d{0,4}"
     r"|0\d{2,4}[\-\s]?\d{6,8})"
 )

@@ -177,3 +177,19 @@ def test_rotated_tabular_labels_do_not_bleed_across_columns_or_distant_boxes():
     assert res.value_of(DF.BEST_BEFORE) == "27/08/27"
     assert "28/09/26" in res.value_of(DF.MANUFACTURE_DATE)
     assert res.value_of(DF.RETAIL_SALE_PRICE) == "₹144.00"
+
+
+def test_address_feet_road_sugars_and_spaced_phone_extraction(pages_factory):
+    pages = pages_factory([
+        "UNIBIC COOKIES",
+        "Marketed by: Unibic Foods, 100 Feet Road, Indiranagar, Bengaluru-560038",
+        "Total Sugars 28 g, Added Sugars 26.5 g, Sodium 213 mg",
+        "Email: consumercare@unibicfoods.com",
+        "Tel. No. +91 96061 22221",
+        "MRP Rs. 125.00",
+        "Net Weight: 485 g",
+    ])
+    res = extract_declarations(pages)
+    assert res.nonstandard_quantities == []
+    assert [c.value for c in res.price_candidates] == ["₹125.00"]
+    assert res.value_of(DF.CONSUMER_CARE) == "consumercare@unibicfoods.com | +91 96061 22221"

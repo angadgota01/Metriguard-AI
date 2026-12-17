@@ -392,14 +392,13 @@ function DeclarationsTab({ d }: { d: Detail }) {
     <Card padded={false}>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[820px]">
-          <thead><tr><th className="th">Declaration</th><th className="th">Value</th><th className="th">Confidence</th><th className="th">Source</th><th className="th">OCR text</th></tr></thead>
+          <thead><tr><th className="th">Declaration</th><th className="th">Value</th><th className="th">Confidence</th><th className="th">OCR text</th></tr></thead>
           <tbody>
             {d.declarations.map((x) => (
               <tr key={x.field}>
                 <td className="td font-medium text-slate-900">{x.label}</td>
                 <td className="td">{x.value || <span className="text-slate-400">Not found</span>}</td>
                 <td className="td tnum">{fmtPct(x.confidence * 100)}</td>
-                <td className="td"><Badge tone={x.source === "REGEX" ? "slate" : "blue"}>{titleCase(x.source)}</Badge></td>
                 <td className="td max-w-[320px] font-mono text-[12px] text-slate-500">{x.raw_text || "—"}</td>
               </tr>
             ))}

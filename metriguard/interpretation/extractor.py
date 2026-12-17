@@ -243,7 +243,13 @@ def _extract_mrp(ctxs: list[_Context], result: ExtractionResult) -> None:
         if P.RE_UNIT_SALE_PRICE.search(ctx.text):
             continue
 
+        if _RE_NUTRITION_CONTEXT.search(ctx.text) and not P.RE_PRICE_CURRENCY.search(ctx.text):
+            continue
+
         for m in P.RE_MRP_LABELLED.finditer(ctx.text):
+            trailing = ctx.text[m.end() :]
+            if re.match(r"^\s*(?:g|gm|gms|mg|kg|ml|l|kcal|%)\b", trailing, re.IGNORECASE):
+                continue
             amount = P.normalize_number(m["amount"])
             if amount is None or amount <= 0:
                 continue
@@ -316,19 +322,25 @@ def _extract_net_quantity(ctxs: list[_Context], result: ExtractionResult) -> Non
                 )
             )
 
-        for m in P.RE_QUANTITY_NONSTANDARD.finditer(ctx.text):
-            amount = P.normalize_number(m["amount"])
-            if amount is None:
-                continue
-            result.nonstandard_quantities.append(
-                FieldCandidate(
-                    value=f"{_fmt_qty(amount)} {m['unit']}",
-                    normalized_value=f"{amount}|{m['unit'].lower()}",
-                    confidence=_confidence(ctx, 0.80),
-                    ref=ctx.ref(),
-                    note=f"'{m['unit']}' is not a standard unit under Rule 6(1)(c).",
+        if not _ADDRESS_HINT.search(ctx.text) and not re.search(
+            r"\b(?:marketed|manufactured|packed|imported)\s*by\b", ctx.text, re.IGNORECASE
+        ):
+            for m in P.RE_QUANTITY_NONSTANDARD.finditer(ctx.text):
+                trailing = ctx.text[m.end() :]
+                if re.match(r"^\s*(?:road|rd\.?|street|st\.?|lane|avenue|ave\.?|wide|high|long)\b", trailing, re.IGNORECASE):
+                    continue
+                amount = P.normalize_number(m["amount"])
+                if amount is None:
+                    continue
+                result.nonstandard_quantities.append(
+                    FieldCandidate(
+                        value=f"{_fmt_qty(amount)} {m['unit']}",
+                        normalized_value=f"{amount}|{m['unit'].lower()}",
+                        confidence=_confidence(ctx, 0.80),
+                        ref=ctx.ref(),
+                        note=f"'{m['unit']}' is not a standard unit under Rule 6(1)(c).",
+                    )
                 )
-            )
 
         if not P.RE_NET_QUANTITY_LABELLED.search(ctx.text) and not ctx.is_adjacent:
             # A bare "500 g" is a plausible net quantity, but much weaker
@@ -622,6 +634,9 @@ def _extract_brand_name(ctxs: list[_Context], result: ExtractionResult) -> None:
 def _extract_consumer_care(ctxs: list[_Context], result: ExtractionResult) -> None:
     """Consumer care needs a contact channel, not just the words 'Consumer Care'."""
     cands = []
+    best_email: tuple[str, float, _Context] | None = None
+    best_phone: tuple[str, float, _Context] | None = None
+
     for ctx in ctxs:
         email = P.RE_EMAIL.search(ctx.text)
         phone = P.RE_PHONE.search(ctx.text)
@@ -631,9 +646,17 @@ def _extract_consumer_care(ctxs: list[_Context], result: ExtractionResult) -> No
 
         parts = []
         if email:
-            parts.append(email.group(0))
+            em = email.group(0)
+            parts.append(em)
+            em_score = _confidence(ctx, 0.82 if labelled else 0.72)
+            if best_email is None or em_score > best_email[1]:
+                best_email = (em, em_score, ctx)
         if phone:
-            parts.append(phone.group(0).strip())
+            ph = phone.group(0).strip()
+            parts.append(ph)
+            ph_score = _confidence(ctx, 0.82 if labelled else 0.72)
+            if best_phone is None or ph_score > best_phone[1]:
+                best_phone = (ph, ph_score, ctx)
 
         # Strongest when a care label and both channels are present.
         base = 0.70 + (0.12 if labelled else 0.0) + (0.10 if (email and phone) else 0.0)
@@ -650,7 +673,18 @@ def _extract_consumer_care(ctxs: list[_Context], result: ExtractionResult) -> No
                 ),
             )
         )
-    if best := _best(cands):
+    best = _best(cands)
+    if best_email and best_phone and not (best and " | " in best.value):
+        combined = f"{best_email[0]} | {best_phone[0]}"
+        anchor_ctx = best_email[2] if best_email[1] >= best_phone[1] else best_phone[2]
+        result.fields[DF.CONSUMER_CARE] = FieldCandidate(
+            value=combined,
+            normalized_value=f"{best_email[0]} {best_phone[0]}".lower(),
+            confidence=round(min(0.95, max(best_email[1], best_phone[1]) + 0.08), 4),
+            ref=anchor_ctx.ref(),
+            note="Combined email and telephone consumer care channels.",
+        )
+    elif best:
         result.fields[DF.CONSUMER_CARE] = best
 
 
