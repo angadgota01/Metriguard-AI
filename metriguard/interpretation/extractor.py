@@ -161,12 +161,15 @@ def _contexts(pages: list[PageOcr]) -> list[_Context]:
     seen_pairs: set[tuple[str, tuple[int, ...]]] = set()
     for page in pages:
         boxes = page.boxes
-        # Pair each label box with its best-aligned nearby neighbour in reading order
-        # first, so aligned pairs win over incidental sequential neighbours.
+        # Pair each label box with its best-aligned nearby neighbours both in the
+        # same column (below) and in the next column (to the right), so stacked
+        # labels don't crowd out right-hand value columns.
         for a in boxes:
             ax1, ay1, ax2, ay2 = a.bbox
             ax_mid = (ax1 + ax2) / 2.0
-            candidates = []
+            ay_mid = (ay1 + ay2) / 2.0
+            col_cands = []
+            row_cands = []
             for b in boxes:
                 if b is a or not _boxes_near(a, b):
                     continue
@@ -174,9 +177,18 @@ def _contexts(pages: list[PageOcr]) -> list[_Context]:
                 if by1 < ay1 - 4 and bx1 < ax1 - 4:
                     continue
                 bx_mid = (bx1 + bx2) / 2.0
-                dist = max(0, bx1 - ax2) + max(0, by1 - ay2) + abs(ax_mid - bx_mid) * 0.6
-                candidates.append((dist, b))
-            for _, b in sorted(candidates, key=lambda kv: kv[0])[:4]:
+                by_mid = (by1 + by2) / 2.0
+                if bx1 >= ax2 - 4:
+                    r_dist = (bx1 - ax2) + abs(ay_mid - by_mid) * 1.2
+                    row_cands.append((r_dist, b))
+                if by1 >= ay2 - 4:
+                    c_dist = (by1 - ay2) + abs(ax_mid - bx_mid) * 0.6
+                    col_cands.append((c_dist, b))
+            selected = (
+                [b for _, b in sorted(row_cands, key=lambda kv: kv[0])[:3]]
+                + [b for _, b in sorted(col_cands, key=lambda kv: kv[0])[:3]]
+            )
+            for b in selected:
                 key = (page.image_key, (a.line_index, b.line_index))
                 if key in seen_pairs:
                     continue
@@ -484,7 +496,7 @@ def extract_missing_addresses(pages: list[PageOcr], result: ExtractionResult) ->
     ]
     address_ctxs = [
         ctx for ctx in ctxs
-        if _ADDRESS_HINT.search(ctx.text) and len(ctx.text) > 10
+        if _ADDRESS_HINT.search(ctx.text) and len(ctx.text) > 10 and sum(c.isalpha() for c in ctx.text) >= 6
     ]
     if not address_ctxs:
         return
@@ -522,6 +534,7 @@ def _extract_addresses(ctxs: list[_Context], result: ExtractionResult) -> None:
     address_ctxs = [
         ctx for ctx in ctxs
         if not ctx.is_adjacent and _ADDRESS_HINT.search(ctx.text) and len(ctx.text) > 10
+        and sum(c.isalpha() for c in ctx.text) >= 6
     ]
     if not address_ctxs:
         return
