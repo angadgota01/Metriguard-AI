@@ -106,12 +106,17 @@ RE_MRP_LABELLED = re.compile(
     r"(?:m\.?\s?r\.?\s?p\.?|maximum\s+retail\s+price|retail\s+sale\s+price|max\.?\s+retail\s+price)"
     r"[^0-9₹]{0,24}"
     rf"(?:{_RUPEE_PREFIX})?\s*"
-    r"(?P<amount>\d[\d,]*(?:\.\d{1,2})?)",
+    r"(?P<amount>\d[\d,]*(?:\.\d{1,2})?)\b(?!(?:\s*[/\-]\s*\d))",
     re.IGNORECASE,
 )
 
 RE_PRICE_CURRENCY = re.compile(
-    rf"(?:{_RUPEE_PREFIX})\s*(?P<amount>\d[\d,]*(?:\.\d{{1,2}})?)",
+    rf"(?:{_RUPEE_PREFIX})\s*(?P<amount>\d[\d,]*(?:\.\d{{1,2}})?)\b(?!(?:\s*[/\-]\s*\d))",
+    re.IGNORECASE,
+)
+
+RE_PER_UNIT_SUFFIX = re.compile(
+    rf"^\s*(?:per|/)\s*(?:{_UNIT_ALTERNATION})\b",
     re.IGNORECASE,
 )
 
@@ -202,7 +207,7 @@ RE_PHONE = re.compile(
 
 RE_MFG_DATE = re.compile(
     r"(?:mfg|mfd|manufactured|manufacturing|date\s*of\s*mfg|mfg\.?\s*date|packed\s*on|"
-    r"date\s*of\s*packing|pkd)\s*"
+    r"date\s*of\s*packing|pkd\.?\s*code|pkd)\s*"
     r"(?:date|on)?\s*[:\-.]?\s*(?P<value>[0-9A-Za-z][0-9A-Za-z /\-.]{3,24})",
     re.IGNORECASE,
 )
@@ -216,6 +221,14 @@ RE_BEST_BEFORE = re.compile(
 RE_IMPORT_DATE = re.compile(
     r"(?:date\s*of\s*import|imported\s*on|import\s*date)\s*[:\-.]?\s*"
     r"(?P<value>[0-9A-Za-z][0-9A-Za-z /\-.]{3,24})",
+    re.IGNORECASE,
+)
+
+#: Competing declaration keywords that a date value capture must never cross.
+RE_DATE_BOUNDARY_KEYWORD = re.compile(
+    r"\b(?:best\s*before|use\s*by|expiry|exp\.?\s*date|expires\s*on|best\s*used\s*before|"
+    r"mfg\.?\s*date|mfd|manufactured|packed\s*on|pkd\.?\s*code|pkd|"
+    r"m\.?\s?r\.?\s?p\.?|net\s*(?:qty|quantity|wt|weight))\b",
     re.IGNORECASE,
 )
 

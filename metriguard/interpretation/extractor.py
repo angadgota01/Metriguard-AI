@@ -46,6 +46,7 @@ class FieldCandidate:
     source: ExtractionSource = ExtractionSource.REGEX
     ref: SourceRef | None = None
     note: str = ""
+    is_adjacent: bool = False
 
 
 @dataclass
@@ -71,6 +72,7 @@ class ExtractionResult:
     nonstandard_quantities: list[FieldCandidate] = dc_field(default_factory=list)
     scripts: set[str] = dc_field(default_factory=set)
     mrp_inclusive_of_taxes: bool = False
+    dates_interchanged: bool = False
     notes: list[str] = dc_field(default_factory=list)
 
     def get(self, f: DF) -> FieldCandidate | None:
@@ -96,6 +98,7 @@ class _Context:
     primary: OcrBox
     page: PageOcr
     is_adjacent: bool = False
+    pair_quality: float = 1.0
 
     def ref(self) -> SourceRef:
         return SourceRef(
@@ -107,27 +110,105 @@ class _Context:
         )
 
 
+def _boxes_near(a: OcrBox, b: OcrBox) -> bool:
+    """True when two OCR boxes are spatially close enough to form one label+value pair."""
+    ax1, ay1, ax2, ay2 = a.bbox
+    bx1, by1, bx2, by2 = b.bbox
+    aw, ah = max(1, ax2 - ax1), max(1, ay2 - ay1)
+    bw, bh = max(1, bx2 - bx1), max(1, by2 - by1)
+    # Line thickness is the shorter dimension for multi-char labels (works for both
+    # horizontal and 90-degree rotated labels).
+    scale = max(min(aw, ah), min(bw, bh), 16.0)
+    x_gap = max(0, max(ax1, bx1) - min(ax2, bx2))
+    y_gap = max(0, max(ay1, by1) - min(ay2, by2))
+    x_overlap = min(ax2, bx2) - max(ax1, bx1)
+    y_overlap = min(ay2, by2) - max(ay1, by1)
+    vertical_a = ah > 1.5 * aw and len(a.text.strip()) >= 3
+    vertical_b = bh > 1.5 * bw and len(b.text.strip()) >= 3
+    if vertical_a and vertical_b:
+        return (x_overlap > 0 or x_gap <= 1.5 * scale) and y_gap <= 5.0 * scale
+    same_row = (y_overlap > 0 or y_gap <= 0.8 * scale) and x_gap <= 4.0 * scale
+    same_col = (x_overlap > 0 or x_gap <= 2.0 * scale) and y_gap <= 4.5 * scale
+    return same_row or same_col
+
+
+def _pair_score(a: OcrBox, b: OcrBox) -> float:
+    """Alignment quality (0.85..1.0) between two adjacent boxes."""
+    ax1, ay1, ax2, ay2 = a.bbox
+    bx1, by1, bx2, by2 = b.bbox
+    aw, ah = max(1, ax2 - ax1), max(1, ay2 - ay1)
+    bw, bh = max(1, bx2 - bx1), max(1, by2 - by1)
+    scale = max(min(aw, ah), min(bw, bh), 16.0)
+    ax_mid, ay_mid = (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0
+    bx_mid, by_mid = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
+    x_overlap = min(ax2, bx2) - max(ax1, bx1)
+    y_overlap = min(ay2, by2) - max(ay1, by1)
+    if x_overlap > 0:
+        offset = abs(ax_mid - bx_mid) + max(0, max(ay1, by1) - min(ay2, by2)) * 0.5
+    elif y_overlap > 0:
+        offset = abs(ay_mid - by_mid) + max(0, max(ax1, bx1) - min(ax2, bx2)) * 0.5
+    else:
+        offset = abs(ax_mid - bx_mid) + abs(ay_mid - by_mid)
+    return max(0.85, 1.0 - min(0.15, offset / (25.0 * scale)))
+
+
 def _contexts(pages: list[PageOcr]) -> list[_Context]:
-    """Yield inline contexts first, then label+following-box contexts."""
+    """Yield inline contexts first, then spatially adjacent label+value contexts."""
     out: list[_Context] = []
     for page in pages:
-        for i, box in enumerate(page.boxes):
+        for box in page.boxes:
             out.append(_Context(P.normalize_text(box.text), box, page))
+    seen_pairs: set[tuple[str, tuple[int, ...]]] = set()
     for page in pages:
-        for i, box in enumerate(page.boxes):
-            for span in range(1, ADJACENT_LOOKAHEAD + 1):
-                if i + span >= len(page.boxes):
-                    break
-                joined = " ".join(
-                    b.text for b in page.boxes[i : i + span + 1]
+        boxes = page.boxes
+        # Pair each label box with its best-aligned nearby neighbour in reading order
+        # first, so aligned pairs win over incidental sequential neighbours.
+        for a in boxes:
+            ax1, ay1, ax2, ay2 = a.bbox
+            ax_mid = (ax1 + ax2) / 2.0
+            candidates = []
+            for b in boxes:
+                if b is a or not _boxes_near(a, b):
+                    continue
+                bx1, by1, bx2, by2 = b.bbox
+                if by1 < ay1 - 4 and bx1 < ax1 - 4:
+                    continue
+                bx_mid = (bx1 + bx2) / 2.0
+                dist = max(0, bx1 - ax2) + max(0, by1 - ay2) + abs(ax_mid - bx_mid) * 0.6
+                candidates.append((dist, b))
+            for _, b in sorted(candidates, key=lambda kv: kv[0])[:4]:
+                key = (page.image_key, (a.line_index, b.line_index))
+                if key in seen_pairs:
+                    continue
+                seen_pairs.add(key)
+                out.append(
+                    _Context(
+                        P.normalize_text(f"{a.text} {b.text}"),
+                        b,
+                        page,
+                        is_adjacent=True,
+                        pair_quality=_pair_score(a, b),
+                    )
                 )
-                # Credit the box holding the value, not the label.
+        for i, box in enumerate(boxes):
+            for span in range(1, ADJACENT_LOOKAHEAD + 1):
+                if i + span >= len(boxes):
+                    break
+                window = boxes[i : i + span + 1]
+                if not all(_boxes_near(window[k], window[k + 1]) for k in range(len(window) - 1)):
+                    continue
+                key = (page.image_key, tuple(b.line_index for b in window))
+                if key in seen_pairs:
+                    continue
+                seen_pairs.add(key)
+                joined = " ".join(b.text for b in window)
                 out.append(
                     _Context(
                         P.normalize_text(joined),
-                        page.boxes[i + span],
+                        window[-1],
                         page,
                         is_adjacent=True,
+                        pair_quality=_pair_score(window[0], window[-1]) * (0.98 ** (span - 1)),
                     )
                 )
     return out
@@ -138,7 +219,7 @@ def _confidence(ctx: _Context, base: float) -> float:
     ocr_conf = max(0.0, min(1.0, ctx.primary.confidence))
     score = base * (0.55 + 0.45 * ocr_conf)
     if ctx.is_adjacent:
-        score *= 0.88
+        score *= 0.88 * ctx.pair_quality
     return round(min(0.99, score), 4)
 
 
@@ -173,11 +254,14 @@ def _extract_mrp(ctxs: list[_Context], result: ExtractionResult) -> None:
                     confidence=_confidence(ctx, 0.95),
                     ref=ctx.ref(),
                     note="Matched an explicit MRP / retail sale price label.",
+                    is_adjacent=ctx.is_adjacent,
                 )
             )
 
         if not P.RE_MRP_LABELLED.search(ctx.text):
             for m in P.RE_PRICE_CURRENCY.finditer(ctx.text):
+                if P.RE_PER_UNIT_SUFFIX.match(ctx.text[m.end() :]):
+                    continue
                 amount = P.normalize_number(m["amount"])
                 if amount is None or amount <= 0:
                     continue
@@ -188,6 +272,7 @@ def _extract_mrp(ctxs: list[_Context], result: ExtractionResult) -> None:
                         confidence=_confidence(ctx, 0.62),
                         ref=ctx.ref(),
                         note="Currency amount without an explicit MRP label.",
+                        is_adjacent=ctx.is_adjacent,
                     )
                 )
 
@@ -227,6 +312,7 @@ def _extract_net_quantity(ctxs: list[_Context], result: ExtractionResult) -> Non
                     confidence=_confidence(ctx, 0.95),
                     ref=ctx.ref(),
                     note="Matched an explicit net quantity label.",
+                    is_adjacent=ctx.is_adjacent,
                 )
             )
 
@@ -524,6 +610,24 @@ def _extract_consumer_care(ctxs: list[_Context], result: ExtractionResult) -> No
         result.fields[DF.CONSUMER_CARE] = best
 
 
+_RELATIVE_DURATION = re.compile(r"\b(?:month|months|year|years|days?)\b", re.IGNORECASE)
+
+
+def _clean_date_capture(raw: str) -> str:
+    """Trim competing label keywords and stray leading words before a date."""
+    text = P.RE_DATE_BOUNDARY_KEYWORD.split(P.normalize_text(raw), maxsplit=1)[0].strip(" :;,-.")
+    if not text:
+        return ""
+    for pat in (P.RE_DATE_FULL, P.RE_DATE_NAMED, P.RE_DATE_MONTH_YEAR):
+        m = pat.search(text)
+        if m and m.start() > 0 and not _RELATIVE_DURATION.search(text):
+            prefix = text[: m.start()].strip()
+            # Drop stray non-date prefix tokens (e.g. "BO 28/09/26" -> "28/09/26").
+            if prefix and not re.search(r"\d", prefix):
+                return text[m.start() :].strip()
+    return text
+
+
 def _extract_dates(ctxs: list[_Context], result: ExtractionResult) -> None:
     specs = [
         (P.RE_MFG_DATE, DF.MANUFACTURE_DATE, 0.90),
@@ -536,8 +640,15 @@ def _extract_dates(ctxs: list[_Context], result: ExtractionResult) -> None:
             m = regex.search(ctx.text)
             if not m:
                 continue
-            raw = P.normalize_text(m["value"])
+            raw_capture = P.normalize_text(m["value"])
+            if P.RE_DATE_BOUNDARY_KEYWORD.search(raw_capture):
+                continue
+            raw = _clean_date_capture(raw_capture)
+            if not raw:
+                continue
             parsed, fmt = P.parse_date_value(raw)
+            if parsed is None and not _RELATIVE_DURATION.search(raw):
+                continue
             # A "Best Before 6 months from packing" style declaration parses to
             # nothing but is still a real declaration, so keep it with a note.
             cands.append(
@@ -547,6 +658,7 @@ def _extract_dates(ctxs: list[_Context], result: ExtractionResult) -> None:
                     confidence=_confidence(ctx, base if parsed else base * 0.75),
                     ref=ctx.ref(),
                     note=f"Date format: {fmt}",
+                    is_adjacent=ctx.is_adjacent,
                 )
             )
         if best := _best(cands):
@@ -555,19 +667,64 @@ def _extract_dates(ctxs: list[_Context], result: ExtractionResult) -> None:
     # "Packed on" feeds the packing-date field as well as manufacture date.
     if DF.MANUFACTURE_DATE in result.fields:
         for ctx in ctxs:
-            if re.search(r"pack(?:ed|ing)\s*(?:on|date)", ctx.text, re.IGNORECASE):
+            if re.search(r"pack(?:ed|ing)\s*(?:on|date)|pkd", ctx.text, re.IGNORECASE):
                 m = P.RE_MFG_DATE.search(ctx.text)
-                if m:
-                    raw = P.normalize_text(m["value"])
+                if m and not P.RE_DATE_BOUNDARY_KEYWORD.search(m["value"]):
+                    raw = _clean_date_capture(m["value"])
                     parsed, fmt = P.parse_date_value(raw)
-                    result.fields[DF.PACKING_DATE] = FieldCandidate(
-                        value=raw,
-                        normalized_value=parsed.isoformat() if parsed else "",
-                        confidence=_confidence(ctx, 0.88),
-                        ref=ctx.ref(),
-                        note=f"Date format: {fmt}",
-                    )
-                break
+                    if parsed is not None:
+                        result.fields[DF.PACKING_DATE] = FieldCandidate(
+                            value=raw,
+                            normalized_value=parsed.isoformat(),
+                            confidence=_confidence(ctx, 0.88),
+                            ref=ctx.ref(),
+                            note=f"Date format: {fmt}",
+                            is_adjacent=ctx.is_adjacent,
+                        )
+                        break
+
+
+def reconcile_swapped_dates(result: ExtractionResult) -> bool:
+    """Interchange BEST_BEFORE and MANUFACTURE/PACKING_DATE if chronological order is inverted."""
+    bb = result.fields.get(DF.BEST_BEFORE)
+    if bb is None:
+        return False
+    bb_date, _ = P.parse_date_value(bb.value)
+    if bb_date is None:
+        return False
+
+    for prod_field in (DF.MANUFACTURE_DATE, DF.PACKING_DATE):
+        prod = result.fields.get(prod_field)
+        if prod is None:
+            continue
+        prod_date, _ = P.parse_date_value(prod.value)
+        if prod_date is not None and bb_date < prod_date:
+            swap_note = (
+                f"Detected best-before date ({bb.value}) preceded {prod_field.label.lower()} "
+                f"({prod.value}); dates were automatically interchanged for inspector review."
+            )
+            result.fields[DF.BEST_BEFORE] = FieldCandidate(
+                value=prod.value,
+                normalized_value=prod_date.isoformat(),
+                confidence=min(bb.confidence, prod.confidence),
+                source=prod.source,
+                ref=prod.ref,
+                note=swap_note,
+                is_adjacent=prod.is_adjacent,
+            )
+            result.fields[prod_field] = FieldCandidate(
+                value=bb.value,
+                normalized_value=bb_date.isoformat(),
+                confidence=min(bb.confidence, prod.confidence),
+                source=bb.source,
+                ref=bb.ref,
+                note=swap_note,
+                is_adjacent=bb.is_adjacent,
+            )
+            result.dates_interchanged = True
+            result.notes.append(swap_note)
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------- #
@@ -592,6 +749,7 @@ def extract_declarations(pages: list[PageOcr]) -> ExtractionResult:
     _extract_generic_name(ctxs, result)
     _extract_consumer_care(ctxs, result)
     _extract_dates(ctxs, result)
+    reconcile_swapped_dates(result)
 
     for page in target:
         result.scripts |= P.detect_script(page.text)

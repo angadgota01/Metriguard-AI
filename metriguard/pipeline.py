@@ -34,7 +34,9 @@ from .core.models import (
 from .core.security import audit, new_reference
 from .interpretation.classifier import Classification, classify
 from .interpretation.ecommerce import ListingComparison, compare_sources, extract_listing
-from .interpretation.extractor import ExtractionResult, PageOcr, extract_declarations
+from .interpretation.extractor import (
+    ExtractionResult, PageOcr, extract_declarations, reconcile_swapped_dates,
+)
 from .interpretation.llm import LlmAssistResult, apply_llm_assist
 from .ml.field_retriever import apply_custom_field_retriever
 from .perception.ocr_correction import correct_ocr_output, text_plausibility
@@ -412,6 +414,8 @@ def run_inspection(
         if outcome.llm.error and not outcome.llm.used:
             outcome.warnings.append(f"ML field assist unavailable: {outcome.llm.error}")
 
+    reconcile_swapped_dates(outcome.extraction)
+
     listing_pages = [
         p for p in ocr_pages if p.category == ImageCategory.ECOMMERCE_LISTING.value
     ]
@@ -491,13 +495,20 @@ def run_inspection(
 
 
 def _apply_vision_fields(outcome: InspectionOutcome) -> None:
-    """Fill declarations the vision model read directly (Gemini engine).
+    """Fill declarations the vision model read directly (Gemini / Groq engine).
 
     A value is accepted only when it also appears in the model's own line
     transcription, which keeps the evidence chain to a bounding box intact
     and rejects values the model did not actually read off the label.
+
+    Inline, labelled deterministic regex matches remain authoritative; weak
+    regex guesses (adjacent multi-box joins, bare unlabelled amounts, or
+    heuristics) can be refined by a grounded Vision reading.
     """
+    import re
+
     from .core.enums import ExtractionSource
+    from .interpretation import patterns as P
     from .interpretation.extractor import FieldCandidate, SourceRef
     from .interpretation.llm import _grounded_in
 
@@ -513,15 +524,36 @@ def _apply_vision_fields(outcome: InspectionOutcome) -> None:
                 f = DF(key)
             except ValueError:
                 continue
-            if outcome.extraction.has(f) or not _grounded_in(value, text):
+            if not _grounded_in(value, text):
                 continue
+            existing = outcome.extraction.get(f)
+            if existing is not None:
+                is_weak = (
+                    existing.is_adjacent
+                    or existing.source is ExtractionSource.HEURISTIC
+                    or existing.confidence < 0.75
+                )
+                if not is_weak:
+                    continue
+
             box = next((b for b in page.ocr.boxes if squash(value) in squash(b.text)), None)
             if box is None:
                 first = squash(value.split()[0]) if value.split() else ""
                 box = next((b for b in page.ocr.boxes if first and first in squash(b.text)), None)
-            outcome.extraction.fields[f] = FieldCandidate(
-                value=value,
-                normalized_value=value.lower(),
+
+            display_value = value
+            norm_value = value.lower()
+            if f is DF.RETAIL_SALE_PRICE:
+                m_price = re.search(r"\d[\d,]*(?:\.\d{1,2})?", value)
+                amount = P.normalize_number(m_price.group(0)) if m_price else None
+                if amount is None or amount <= 0:
+                    continue
+                display_value = f"₹{amount:,.2f}"
+                norm_value = f"{amount:.2f}"
+
+            cand = FieldCandidate(
+                value=display_value,
+                normalized_value=norm_value,
                 confidence=0.9,
                 source=ExtractionSource.LLM_ASSIST,
                 ref=SourceRef(
@@ -530,6 +562,22 @@ def _apply_vision_fields(outcome: InspectionOutcome) -> None:
                 ) if box else None,
                 note=f"Read by {page.ocr.engine} and verified against its transcription.",
             )
+            outcome.extraction.fields[f] = cand
+            if f is DF.RETAIL_SALE_PRICE:
+                outcome.extraction.price_candidates = [
+                    c for c in outcome.extraction.price_candidates
+                    if not c.is_adjacent and c.normalized_value != norm_value
+                ]
+                outcome.extraction.price_candidates.insert(0, cand)
+            elif f is DF.UNIT_SALE_PRICE:
+                m_unit = re.search(r"\d[\d,]*(?:\.\d{1,2})?", value)
+                unit_amt = P.normalize_number(m_unit.group(0)) if m_unit else None
+                mrp_cand = outcome.extraction.fields.get(DF.RETAIL_SALE_PRICE)
+                if unit_amt is not None and (not mrp_cand or mrp_cand.normalized_value != f"{unit_amt:.2f}"):
+                    outcome.extraction.price_candidates = [
+                        c for c in outcome.extraction.price_candidates
+                        if c.normalized_value != f"{unit_amt:.2f}"
+                    ]
 
 
 def _package_reliability(pages: list[ProcessedPage]) -> float:

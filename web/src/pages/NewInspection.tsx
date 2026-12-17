@@ -70,15 +70,10 @@ export default function NewInspection() {
   const [scenario, setScenario] = useState<Scenario | null>(null);
   const [location, setLocation] = useState("");
   const [remarks, setRemarks] = useState("");
-  const [engine, setEngine] = useState<string>("");
   const useLlm = false;
   const [cal, setCal] = useState<Cal>(CAL_DEFAULT);
   const [stage, setStage] = useState(0);
   const [loadError, setLoadError] = useState("");
-
-  useEffect(() => {
-    if (meta.data && !engine) setEngine(meta.data.default_engine);
-  }, [meta.data, engine]);
 
   useEffect(() => () => staged.forEach((s) => URL.revokeObjectURL(s.url)), []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -97,7 +92,7 @@ export default function NewInspection() {
       });
       fd.append("location", location);
       fd.append("remarks", remarks);
-      fd.append("engine", engine);
+      fd.append("engine", "gemini");
       fd.append("use_llm", String(useLlm));
       fd.append("calibration", JSON.stringify(cal));
       if (scenario) fd.append("demo_scenario", scenario.key);
@@ -112,7 +107,7 @@ export default function NewInspection() {
     setStage(0);
     const t = setInterval(() => setStage((s) => Math.min(STAGES.length - 1, s + 1)), 1500);
     return () => clearInterval(t);
-  }, [run.isPending, engine]);
+  }, [run.isPending]);
 
   const hasFront = staged.some((s) => s.category === "FRONT");
 
@@ -216,20 +211,6 @@ export default function NewInspection() {
               </Field>
             </div>
           </Card>
-
-          {meta.data && meta.data.engines.length > 1 && (
-            <Card>
-              <Field label="Reading engine">
-                <select className="input" value={engine} onChange={(e) => setEngine(e.target.value)}>
-                  {meta.data.engines.map((e) => (
-                    <option key={e.key} value={e.key}>
-                      {e.key === "gemini" ? (e.label.includes("Groq") ? "Gemini, with Groq fallback" : "Gemini") : "Groq"}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            </Card>
-          )}
 
           <Card>
             {run.isPending ? (

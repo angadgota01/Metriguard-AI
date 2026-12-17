@@ -126,3 +126,54 @@ def test_devanagari_script_is_detected(pages_factory):
     ]))
     assert "Devanagari" in result.scripts
     assert "Latin" in result.scripts
+
+
+def test_swapped_dates_are_interchanged_and_routed_to_review():
+    from metriguard.compliance.validators import validate_best_before
+    from metriguard.core.enums import CheckResult as CR
+    from metriguard.interpretation.extractor import PageOcr
+    from metriguard.perception.ocr_engine import OcrBox
+    from .helpers import build_context
+
+    boxes = [
+        OcrBox(text="Mfg Date: 27/08/27", confidence=0.95, polygon=[[40, 40], [300, 40], [300, 70], [40, 70]],
+               bbox=(40, 40, 300, 70), char_height_px=30.0, line_index=0),
+        OcrBox(text="Use By: 28/09/26", confidence=0.95, polygon=[[40, 90], [300, 90], [300, 120], [40, 120]],
+               bbox=(40, 90, 300, 120), char_height_px=30.0, line_index=1),
+    ]
+    pages = [PageOcr(image_key="front", category="FRONT", boxes=boxes)]
+    result = extract_declarations(pages)
+
+    assert result.dates_interchanged is True
+    assert result.value_of(DF.MANUFACTURE_DATE) == "28/09/26"
+    assert result.value_of(DF.BEST_BEFORE) == "27/08/27"
+
+    ctx = build_context(pages)
+    outcome = validate_best_before(ctx)
+    assert outcome.result is CR.REQUIRES_HUMAN_REVIEW
+
+
+def test_rotated_tabular_labels_do_not_bleed_across_columns_or_distant_boxes():
+    from metriguard.interpretation.extractor import PageOcr
+    from metriguard.perception.ocr_engine import OcrBox
+
+    boxes = [
+        OcrBox(text="PKD. CODE", confidence=0.95, polygon=[[326, 339], [347, 339], [347, 423], [326, 423]],
+               bbox=(326, 339, 347, 423), char_height_px=84.0, line_index=0),
+        OcrBox(text="MRP. Rs.", confidence=0.95, polygon=[[220, 360], [249, 360], [249, 439], [220, 439]],
+               bbox=(220, 360, 249, 439), char_height_px=79.0, line_index=1),
+        OcrBox(text="USE BY", confidence=0.95, polygon=[[273, 376], [300, 376], [300, 439], [273, 439]],
+               bbox=(273, 376, 300, 439), char_height_px=63.0, line_index=2),
+        OcrBox(text="BO", confidence=0.95, polygon=[[1018, 409], [1059, 409], [1059, 551], [1018, 551]],
+               bbox=(1018, 409, 1059, 551), char_height_px=142.0, line_index=3),
+        OcrBox(text="28/09/26, P60928 B10", confidence=0.95, polygon=[[286, 460], [353, 460], [353, 695], [286, 695]],
+               bbox=(286, 460, 353, 695), char_height_px=235.0, line_index=4),
+        OcrBox(text="27/08/27", confidence=0.95, polygon=[[270, 462], [302, 462], [302, 679], [270, 679]],
+               bbox=(270, 462, 302, 679), char_height_px=217.0, line_index=5),
+        OcrBox(text="144.00 Rs. 0.31 Per g", confidence=0.95, polygon=[[267, 526], [314, 526], [314, 696], [267, 696]],
+               bbox=(267, 526, 314, 696), char_height_px=170.0, line_index=6),
+    ]
+    res = extract_declarations([PageOcr(image_key="back", category="BACK", boxes=boxes)])
+    assert res.value_of(DF.BEST_BEFORE) == "27/08/27"
+    assert "28/09/26" in res.value_of(DF.MANUFACTURE_DATE)
+    assert res.value_of(DF.RETAIL_SALE_PRICE) == "₹144.00"

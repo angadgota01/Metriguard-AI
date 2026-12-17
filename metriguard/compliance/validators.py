@@ -370,6 +370,50 @@ def validate_best_before(ctx: EvaluationContext) -> CheckOutcome:
             confidence=0.50, evidence=evidence,
         )
 
+    if ctx.extraction.dates_interchanged:
+        return CheckOutcome(
+            result=CR.REQUIRES_HUMAN_REVIEW, field=DF.BEST_BEFORE, expected=expected,
+            detected=raw,
+            reason=(
+                f"The extracted 'best before' and manufacture/packing dates appeared inverted "
+                f"and were automatically interchanged (best before set to '{raw}'). "
+                "Verify both dates against the physical package."
+            ),
+            confidence=0.55, evidence=evidence,
+            details={"parsed": parsed.isoformat(), "dates_interchanged": True},
+        )
+
+    for prod_field in (DF.MANUFACTURE_DATE, DF.PACKING_DATE):
+        if not ctx.has(prod_field):
+            continue
+        prod_parsed, _ = P.parse_date_value(ctx.value(prod_field))
+        if prod_parsed is None:
+            continue
+        if parsed < prod_parsed:
+            return CheckOutcome(
+                result=CR.REQUIRES_HUMAN_REVIEW, field=DF.BEST_BEFORE, expected=expected,
+                detected=raw,
+                reason=(
+                    f"The detected 'best before' date ({parsed:%d %B %Y}) precedes the "
+                    f"{prod_field.label.lower()} ({prod_parsed:%d %B %Y}), suggesting the "
+                    "dates were swapped or misread. Verify against the physical package."
+                ),
+                confidence=0.50, evidence=evidence,
+                details={"parsed": parsed.isoformat(), "prod_parsed": prod_parsed.isoformat()},
+            )
+        if parsed == prod_parsed and parsed < date.today():
+            return CheckOutcome(
+                result=CR.REQUIRES_HUMAN_REVIEW, field=DF.BEST_BEFORE, expected=expected,
+                detected=raw,
+                reason=(
+                    f"The detected 'best before' date ({parsed:%d %B %Y}) is identical to the "
+                    f"{prod_field.label.lower()}; verify against the physical package before "
+                    "treating the commodity as expired."
+                ),
+                confidence=0.50, evidence=evidence,
+                details={"parsed": parsed.isoformat(), "prod_parsed": prod_parsed.isoformat()},
+            )
+
     if parsed < date.today():
         return CheckOutcome(
             result=CR.FAIL, field=DF.BEST_BEFORE, expected=expected, detected=raw,
