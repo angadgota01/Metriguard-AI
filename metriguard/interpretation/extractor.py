@@ -445,7 +445,8 @@ def _extract_entities(ctxs: list[_Context], result: ExtractionResult) -> None:
 _ADDRESS_HINT = re.compile(
     r"\b(?:plot|road|rd\.?|street|st\.?|lane|nagar|colony|sector|phase|block|"
     r"industrial|estate|midc|district|dist\.?|taluk|village|po\b|p\.o\.|"
-    r"pin\b|pin\s*code|india|floor|building|tower|no\.?\s*\d)\b|\b\d{6}\b",
+    r"pin\b|pin\s*code|india|floor|building|tower|centre|center|parel|mumbai|delhi|"
+    r"bengaluru|bangalore|chennai|kolkata|hyderabad|pune|no\.?\s*\d)\b|\b\d{3}\s?\d{3}\b",
     re.IGNORECASE,
 )
 
@@ -454,6 +455,49 @@ _ENTITY_ADDRESS_PAIRS = [
     (DF.PACKER_NAME, DF.PACKER_ADDRESS),
     (DF.IMPORTER_NAME, DF.IMPORTER_ADDRESS),
 ]
+
+
+def extract_missing_addresses(pages: list[PageOcr], result: ExtractionResult) -> None:
+    """Attach an address for any entity still missing one (including Vision-filled entities)."""
+    package_pages = [p for p in pages if p.category != "ECOMMERCE_LISTING"]
+    target = package_pages or pages
+    if not target:
+        return
+    ctxs = [
+        _Context(P.normalize_text(b.text), b, p)
+        for p in target
+        for b in p.boxes
+    ]
+    address_ctxs = [
+        ctx for ctx in ctxs
+        if _ADDRESS_HINT.search(ctx.text) and len(ctx.text) > 10
+    ]
+    if not address_ctxs:
+        return
+    for name_field, addr_field in _ENTITY_ADDRESS_PAIRS:
+        if result.has(addr_field):
+            continue
+        anchor = result.fields.get(name_field)
+        if not anchor:
+            continue
+        same_page = (
+            [ctx for ctx in address_ctxs if anchor.ref and ctx.page.image_key == anchor.ref.image_key]
+            if anchor.ref else []
+        )
+        pool = same_page or address_ctxs
+        if same_page and anchor.ref:
+            below = [ctx for ctx in same_page if ctx.primary.line_index > anchor.ref.ocr_index]
+            chosen = min(below or same_page, key=lambda c: abs(c.primary.line_index - anchor.ref.ocr_index))
+        else:
+            chosen = pool[0]
+        result.fields[addr_field] = FieldCandidate(
+            value=P.normalize_text(chosen.text),
+            normalized_value=P.normalize_text(chosen.text).lower(),
+            confidence=_confidence(chosen, 0.72),
+            source=ExtractionSource.HEURISTIC,
+            ref=chosen.ref(),
+            note="Address inferred from address-like text on the package.",
+        )
 
 
 def _extract_addresses(ctxs: list[_Context], result: ExtractionResult) -> None:
