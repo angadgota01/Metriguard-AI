@@ -18,21 +18,26 @@ _guard = threading.Lock()
 
 
 CLOUD_ENGINES = ("gemini", "groq")
+LOCAL_PRIORITY = ("local", "rapidocr")
 
 
 def usable_engines() -> dict[str, str]:
-    """Engines the web application may use: online (Gemini, Groq) only.
+    """Engines the web application may use: local ML first, Gemini/Groq as fallback.
 
-    Local models are reserved for the test suite (ALLOW_LOCAL_ENGINES=true).
+    The standalone ``custom`` CNN stays internal to ``LocalHybridOcrEngine`` and
+    is not shown in the web dropdown. Cloud engines are only offered when their
+    API keys are configured, and can be forced off with ENABLE_CLOUD_ENGINES=false.
     """
     import os
 
     from ..perception.ocr_engine import available_engines
 
     engines = available_engines()
-    if os.environ.get("ALLOW_LOCAL_ENGINES", "").lower() in ("1", "true", "yes"):
-        return engines
-    return {k: v for k, v in engines.items() if k in CLOUD_ENGINES}
+    disable_cloud = os.environ.get("ENABLE_CLOUD_ENGINES", "").strip().lower() in (
+        "0", "false", "no", "off",
+    )
+    allowed = LOCAL_PRIORITY if disable_cloud else (*LOCAL_PRIORITY, *CLOUD_ENGINES)
+    return {k: v for k, v in engines.items() if k in allowed}
 
 
 def engine_key(name: str | None) -> str:
@@ -42,12 +47,15 @@ def engine_key(name: str | None) -> str:
 
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "No online model is configured. Set GEMINI_API_KEY or GROQ_API_KEY in .env and restart the server.",
+            "No OCR engine is configured. Train the local ML models or configure an API key.",
         )
-    key = (name or "").lower()
+    key = (name or "").strip().lower()
     if key in engines:
         return key
-    return next((k for k in CLOUD_ENGINES if k in engines), next(iter(engines)))
+    for candidate in (*LOCAL_PRIORITY, *CLOUD_ENGINES):
+        if candidate in engines:
+            return candidate
+    return next(iter(engines))
 
 
 @contextmanager

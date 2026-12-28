@@ -1,10 +1,10 @@
 # Testing
 
 ```bash
-env -u PYTHONPATH venv/bin/python -m pytest tests/ -v
+python -m pytest tests/ -v
 ```
 
-**197 tests, all passing, ~20 seconds.**
+**249 tests, all passing.**
 
 Tests run against an isolated temporary SQLite database (`conftest.isolated_database`)
 with `PROVIDER=none`, so they never touch working data and never make network calls.
@@ -15,16 +15,19 @@ would dominate the runtime.
 
 | Module | Focus |
 | --- | --- |
-| `test_rule_engine.py` | Ruleset integrity, applicability, deterministic validation, fault isolation |
+| `test_api.py` | REST API auth, RBAC, meta engine exposure (incl. Gemini/Groq fallback), workflow, discard/reseed |
+| `test_compliance_scoring.py` | Weights, verdicts, Rule 7 Table-I, font honesty |
+| `test_custom_ml.py` | `CharOCRCNN`, `LocalHybridOcrEngine`, deduplicated `CustomFieldRetriever` (zero verbatim overlap, `GENERIC_NAME` & `IMPORT_DATE`) |
 | `test_declaration_extraction.py` | All core fields, provenance, unit spellings, script detection |
+| `test_dependencies.py` | Deployment dependency guards — OpenCV single-install, packages.txt, manifest drift |
+| `test_end_to_end.py` | Acceptance workflow, five scenarios, robustness, LLM guards |
+| `test_gemini_engine.py` | Gemini/Groq vision grounding, box parsing, `LocalHybridOcrEngine` automatic fallback chain |
+| `test_innovations.py` | Domain OCR repair, reliability gate, remediation simulator, risk targeting, dataset helpers |
 | `test_mrp_detection.py` | Price formats, ambiguity handling, OCR digit repair |
 | `test_ocr_extraction.py` | Real OCR, coordinate round-trip, quality metrics, evidence crops |
-| `test_compliance_scoring.py` | Weights, verdicts, Rule 7 Table-I, font honesty |
 | `test_report_generation.py` | PDF/DOCX validity, embedded evidence, archive |
-| `test_end_to_end.py` | Acceptance workflow, five scenarios, robustness, LLM guards |
+| `test_rule_engine.py` | Ruleset integrity, applicability, deterministic validation, fault isolation |
 | `test_security.py` | bcrypt, RBAC, audit resilience |
-| `test_pages.py` | All nine pages render; import-style regression guard |
-| `test_dependencies.py` | Deployment dependency guards — OpenCV single-install, packages.txt, manifest drift |
 
 ## Tests that encode product guarantees
 
@@ -84,6 +87,19 @@ UPLOAD → validation → OCR → EXTRACTION → RULE ENGINE → VIOLATION
 It asserts that every violation has attached evidence with actual image bytes, that a
 review decision changes status and is recorded, and that both report formats are
 structurally valid.
+
+## Model validation & held-out evaluation
+
+See Section 11 of [README.md](../README.md#11-testing--field-benchmarking) for full per-font and per-class tables and dataset descriptions. Summary:
+
+| Model | Evaluation Set | Size | Accuracy | Macro-P | Macro-R | Macro-F1 | Weighted-F1 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **`CharOCRCNN`** (`char_ocr_cnn.pt`, 80 classes) | In-distribution held-out glyph test (5 matching fonts, clean + 3× aug) | 6,396 glyphs | **88.24%** | **88.46%** | **88.24%** | **88.17%** | **88.17%** |
+| **`CharOCRCNN`** | Cross-font held-out test (7 Windows fonts incl. 4 unseen, clean + 3× aug) | 8,949 glyphs | **85.02%** | **85.63%** | **85.02%** | **85.01%** | **85.02%** |
+| **`CustomFieldRetriever`** (`field_retriever.joblib`, 16 classes) | Deduplicated 20% held-out validation split (**0 verbatim overlap**) | 1,268 lines (5,071 train) | **99.61%** | **99.62%** | **99.70%** | **99.66%** | **99.61%** |
+| **`CustomFieldRetriever`** | Out-of-distribution (OOD) unseen Indian label-line test | 83 lines (all 16 classes) | **86.75%** (72/83) | **91.00%** | **84.00%** | **84.38%** | **86.75%** |
+
+On the **200-image real-world Open Food Facts India field benchmark** (100 front, 100 back), `local` (`LocalHybridOcrEngine`: PP-OCRv6 + PyTorch `CharOCRCNN`) achieved **98.0% readable**, **91.2% mean plausibility**, **46.6% brand recall**, **7.7% net-qty accuracy**, and **2.0% gate tripped** (median 3,284 ms), compared to standalone `rapidocr` (97.0% readable, 86.8% plausibility, 47.7% brand recall, 1,753 ms) and standalone `custom` CNN (1.0% readable, 9.9% plausibility, 99.0% gate tripped, 5,644 ms).
 
 ## Manual verification
 

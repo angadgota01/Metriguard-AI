@@ -47,8 +47,9 @@ Thumbs.db
 # ---- Planning context (not part of the product) ----
 context/
 
-# Dataset
+# Dataset & local test photos
 legal_metrology_dataset/
+Images for EL/
 
 # ---- Web client ----
 web/node_modules/

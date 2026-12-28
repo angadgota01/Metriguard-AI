@@ -40,7 +40,7 @@ LEXICON: frozenset[str] = frozenset(
     w.lower()
     for w in """
     net quantity qty weight wt volume vol contents content
-    maximum retail price sale unit inclusive exclusive all taxes tax
+    maximum retail price sale unit incl inclusive exclusive all taxes tax
     manufactured manufacturer marketed marketer packed packer imported importer
     distributed distributor by for on and the of from to at
     consumer customer care contact helpline email phone toll free number
@@ -87,7 +87,8 @@ def _sub_cost(a: str, b: str) -> float:
 #: One glyph read in place of two (and vice versa): segmentation slips where
 #: adjacent narrow letters are merged into a single connected component.
 _SPLIT_CONFUSIONS: dict[tuple[str, str], float] = {
-    ("w", "ty"): 0.5, ("d", "ri"): 0.5, ("m", "rn"): 0.4, ("m", "nn"): 0.5,
+    ("w", "ty"): 0.5, ("d", "ri"): 0.5, ("d", "rt"): 0.5, ("h", "rt"): 0.5,
+    ("d", "vt"): 0.5, ("m", "rn"): 0.4, ("m", "nn"): 0.5,
     ("g", "ry"): 0.6, ("n", "ri"): 0.5, ("u", "ii"): 0.5, ("h", "li"): 0.5,
     ("d", "cl"): 0.4, ("k", "lc"): 0.5, ("uu", "ct"): 0.6, ("w", "vv"): 0.3,
 }
@@ -208,6 +209,35 @@ class CorrectedLine:
     corrections: list[Correction] = field(default_factory=list)
 
 
+_RE_MRP_SLIP = re.compile(r"\bM\.?\s?R\.?\s?P\.?\s*[T|]\b")
+_RE_JUCEBY = re.compile(r"\b[JI]U[CS]E\s*BY\b", re.IGNORECASE)
+_RE_IND_OF = re.compile(r"\bind\.?\s*of\b", re.IGNORECASE)
+_RE_PRICE_USP_SLASH = re.compile(r"\b(\d+(?:\.\d{1,2})?)1\((\d+(?:\.\d{1,2})?)\)")
+_RE_DATE_ONE_SLASH_R = re.compile(r"\b(\d{2})/(\d{2})1(\d{2,4})\b")
+_RE_DATE_ONE_SLASH_L = re.compile(r"\b(\d{2})1(\d{2})/(\d{2,4})\b")
+_RE_DATE_EIGHT_DIGIT = re.compile(r"\b(\d{2})1(\d{2})1(\d{2})\b")
+
+
+def _repair_inkjet_slips(text: str) -> str:
+    """Repair dot-matrix/inkjet slash-as-1 and MRP-rupee slips safely."""
+    out = _RE_MRP_SLIP.sub("MRP ₹", text)
+    out = _RE_JUCEBY.sub("USE BY", out)
+    out = _RE_IND_OF.sub("incl. of", out)
+    out = _RE_PRICE_USP_SLASH.sub(r"\1/(\2)", out)
+
+    def _fix_slash(m: re.Match[str]) -> str:
+        dd, mm, yy = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        yr_ok = (20 <= yy <= 35) or (2020 <= yy <= 2035)
+        if 1 <= dd <= 31 and 1 <= mm <= 12 and yr_ok:
+            return f"{m.group(1)}/{m.group(2)}/{m.group(3)}"
+        return m.group(0)
+
+    out = _RE_DATE_ONE_SLASH_R.sub(_fix_slash, out)
+    out = _RE_DATE_ONE_SLASH_L.sub(_fix_slash, out)
+    out = _RE_DATE_EIGHT_DIGIT.sub(_fix_slash, out)
+    return out
+
+
 def correct_line(text: str) -> CorrectedLine:
     """Correct one OCR line. Numbers, prices and unknown words are preserved."""
     if not text:
@@ -220,6 +250,7 @@ def correct_line(text: str) -> CorrectedLine:
     # "Pvt Ltd" is routinely misread as "Pu Ltd", "PH Ltd" or "Pw Ltd"; the
     # tokens are too short for word-level matching, so repair the phrase.
     pre = _RE_PVT.sub(lambda m: "Pvt " + m.group(2), pre)
+    pre = _repair_inkjet_slips(pre)
 
     corrections: list[Correction] = []
     out: list[str] = []
@@ -282,11 +313,14 @@ _RE_NUMERIC = re.compile(
 )
 _RE_WORD = re.compile(r"^[(\"']?[A-Za-z][A-Za-z'’-]*[A-Za-z][.,;:)!?\"']{0,2}$")
 _RE_EMAIL = re.compile(r"^[\w.+-]+@[\w-]+\.[\w.]+$")
+_UNITS_SHORT = frozenset({"g", "kg", "mg", "ml", "l", "n", "no"})
 
 
-def _token_quality(token: str) -> float:
-    """1.0 for a token that looks like real label text, 0.0 for symbol soup."""
+def _single_token_quality(token: str) -> float:
+    """Quality of an atomic (non-compound) token."""
     if _RE_EMAIL.match(token) or _RE_NUMERIC.match(token):
+        return 1.0
+    if token.lower().strip(".,;:()") in _UNITS_SHORT:
         return 1.0
     if _RE_WORD.match(token):
         letters = [c for c in token if c.isalpha()]
@@ -300,6 +334,24 @@ def _token_quality(token: str) -> float:
         return 0.35
     if token in {"&", "-", "|", "/", ":", "₹", "Rs", "Rs."}:
         return 0.5
+    return 0.0
+
+
+def _token_quality(token: str) -> float:
+    """1.0 for a token that looks like real label text, 0.0 for symbol soup."""
+    q = _single_token_quality(token)
+    if q > 0.0:
+        return q
+    # Valid compound tokens on Indian packaging often omit spaces around
+    # hyphens, slashes, dots, colons or commas (e.g. "Energy-492kcal/[2]",
+    # "Lic.No.10015043001129", "0.17/g", "Karnataka.E-mail:a@b.com").
+    parts = [p for p in re.split(r"[-/,;:+*|()\[\].]+", token) if p]
+    if len(parts) >= 2:
+        total_len = sum(len(p) for p in parts)
+        if total_len > 0:
+            weighted = sum(len(p) * _single_token_quality(p) for p in parts) / total_len
+            if weighted >= 0.6:
+                return weighted
     return 0.0
 
 

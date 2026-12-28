@@ -70,7 +70,7 @@ class Settings:
 
     # Custom ML field-retrieval assist (runs locally, no external API required)
     provider: str = "custom_ml"
-    model: str = "CustomML-FieldRetriever-v1"
+    model: str = "CustomML-FieldRetriever-v2"
     gemini_api_key: str = ""
     groq_api_key: str = ""
     groq_model: str = "qwen/qwen3.8-27b"
@@ -81,14 +81,17 @@ class Settings:
 
     # OCR
     ocr_min_confidence: float = 0.50
-    ocr_max_side_px: int = 1600
-    #: Default OCR engine: "custom" (trained from scratch) or "rapidocr" (optional).
-    ocr_engine: str = "custom"
+    ocr_max_side_px: int = 2200
+    #: Default OCR engine: "local" (PP-OCRv6 + PyTorch CNN), "custom" (PyTorch CNN), or "rapidocr".
+    ocr_engine: str = "local"
     #: Apply domain-lexicon post-correction to OCR output.
     ocr_correction: bool = True
     #: Below this text-plausibility the OCR is treated as unreliable and the
     #: inspection is marked inconclusive instead of non-compliant.
     ocr_plausibility_min: float = 0.45
+    #: Automatically fall back to Gemini -> Groq when local OCR fails or falls
+    #: below ocr_plausibility_min and API keys are configured.
+    cloud_fallback: bool = True
 
     # Demo
     seed_demo_data: bool = True
@@ -116,17 +119,18 @@ def get_settings() -> Settings:
         database_url=get_setting("DATABASE_URL", "sqlite:///data/metriguard.db"),
         log_level=get_setting("LOG_LEVEL", "INFO").upper(),
         provider=get_setting("PROVIDER", "custom_ml"),
-        model=get_setting("MODEL", "CustomML-FieldRetriever-v1"),
+        model=get_setting("MODEL", "CustomML-FieldRetriever-v2"),
         gemini_api_key=get_setting("GEMINI_API_KEY", ""),
         groq_api_key=get_setting("GROQ_API_KEY", ""),
         groq_model=get_setting("GROQ_MODEL", "qwen/qwen3.8-27b") or "qwen/qwen3.8-27b",
         max_upload_mb=_get_int("MAX_UPLOAD_MB", 10),
         allowed_image_types=types or ("jpg", "jpeg", "png"),
         ocr_min_confidence=_get_float("OCR_MIN_CONFIDENCE", 0.50),
-        ocr_max_side_px=_get_int("OCR_MAX_SIDE_PX", 1600),
-        ocr_engine=get_setting("OCR_ENGINE", "custom").strip().lower() or "custom",
+        ocr_max_side_px=_get_int("OCR_MAX_SIDE_PX", 2200),
+        ocr_engine=get_setting("OCR_ENGINE", "local").strip().lower() or "local",
         ocr_correction=_get_bool("OCR_CORRECTION", True),
         ocr_plausibility_min=_get_float("OCR_PLAUSIBILITY_MIN", 0.45),
+        cloud_fallback=_get_bool("CLOUD_FALLBACK", True),
         seed_demo_data=_get_bool("SEED_DEMO_DATA", True),
     )
 

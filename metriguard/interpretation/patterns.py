@@ -121,7 +121,9 @@ RE_PER_UNIT_SUFFIX = re.compile(
 )
 
 RE_INCLUSIVE_TAXES = re.compile(
-    r"incl(?:usive|\.)?\s*(?:of)?\s*all\s*tax", re.IGNORECASE
+    r"(?:incl(?:usive|\.)?[.,\s]*(?:of)?[.,\s]*all\s*t(?:ax(?:es)?)?\b"
+    r"|all\s*tax(?:es)?[)\s.,]*\(?incl(?:usive|\.)?(?:[.,\s]*of)?)",
+    re.IGNORECASE,
 )
 
 RE_NET_QUANTITY_LABELLED = re.compile(
@@ -142,9 +144,23 @@ RE_QUANTITY_NONSTANDARD = re.compile(
 )
 
 RE_UNIT_SALE_PRICE = re.compile(
-    r"unit\s*(?:sale\s*)?price[^0-9₹]{0,20}"
+    r"(?:unit\s*(?:sale\s*)?price[^0-9₹]{0,20}"
     rf"(?:{_RUPEE_PREFIX})?\s*(?P<amount>\d[\d,]*(?:\.\d{{1,2}})?)"
-    rf"\s*(?:per|/)\s*(?P<unit>{_UNIT_ALTERNATION})\b",
+    rf"\s*(?:per|/)\s*(?P<unit>{_UNIT_ALTERNATION})\b"
+    rf"|(?:{_RUPEE_PREFIX})\s*(?P<amount2>\d[\d,]*(?:\.\d{{1,2}})?)"
+    rf"\s*(?:per|/)\s*(?P<unit2>{_UNIT_ALTERNATION})\b)",
+    re.IGNORECASE,
+)
+
+#: Paired MRP/(USP) value such as "370.00/(0.80)" or "20.00 / (0.99)".
+RE_MRP_USP_PAIR = re.compile(
+    r"(?<!\d)(?P<mrp>\d[\d,]*(?:\.\d{1,2})?)\s*/\s*\(\s*(?:₹|rs\.?)?\s*(?P<usp>\d+(?:\.\d{1,2})?)\s*\)",
+    re.IGNORECASE,
+)
+
+#: Header/label indicating the unit for a paired USP such as "(Rs. per g)" or "(Rs.perg)".
+RE_USP_UNIT_HEADER = re.compile(
+    rf"\(\s*(?:rs\.?|inr|₹)\s*(?:per|/)\s*(?P<unit>{_UNIT_ALTERNATION})\s*\)",
     re.IGNORECASE,
 )
 
@@ -173,8 +189,8 @@ RE_LOOKS_LIKE_DATE = re.compile(
 )
 
 RE_IMPORTER = re.compile(
-    r"(?:imported\s*by|importer|imported\s*&?\s*marketed\s*by)\s*[:\-]?\s*"
-    r"(?P<name>[^\n]{3,120})",
+    r"(?:imported(?:\s*(?:,|&|and)\s*(?:processed|packed|marketed|distributed))*\s*by\b"
+    r"|importer(?:\s*name)?)\s*[:\-]?\s*(?P<name>[^\n]{3,120})",
     re.IGNORECASE,
 )
 
@@ -199,17 +215,20 @@ RE_CONSUMER_CARE_LABEL = re.compile(
 RE_EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 
 #: Indian consumer-care numbers: 1800-series toll-free, +91 mobiles, landlines.
+#: Excludes 13-digit EAN barcodes (890...) and 14-digit FSSAI license numbers (00.../100...).
 RE_PHONE = re.compile(
-    r"(?:(?:\+?91[\-\s]?)?[6-9]\d{4}[\-\s]?\d{5}"
-    r"|\b(?:\+?91[\-\s]?)?[6-9]\d{2}[\-\s]?\d{3}[\-\s]?\d{4}"
-    r"|1800[\-\s]?\d{2,4}[\-\s]?\d{3,4}[\-\s]?\d{0,4}"
-    r"|0\d{2,4}[\-\s]?\d{6,8})"
+    r"(?:(?<!\d)\+91[\-\s]?[6-9]\d{4}[\-\s]?\d{5}\b"
+    r"|(?<!\d)\+91[\-\s]?[6-9]\d{2}[\-\s]?\d{3}[\-\s]?\d{4}\b"
+    r"|\b(?!890\d{7,})(?:91[\-\s]?)?[6-9]\d{4}[\-\s]?\d{5}\b"
+    r"|\b(?!890\d{7,})(?:91[\-\s]?)?[6-9]\d{2}[\-\s]?\d{3}[\-\s]?\d{4}\b"
+    r"|(?<!\d)1800[\-\s]?\d{2,4}[\-\s]?\d{3,4}(?:[\-\s]?\d{2,4})?\b"
+    r"|\b0[1-9]\d{1,3}[\-\s]\d{6,8}\b)"
 )
 
 RE_MFG_DATE = re.compile(
-    r"(?:mfg|mfd|manufactured|manufacturing|date\s*of\s*mfg|mfg\.?\s*date|packed\s*on|"
-    r"date\s*of\s*packing|pkd\.?\s*code|pkd)\s*"
-    r"(?:date|on)?\s*[:\-.]{0,3}\s*(?P<value>[0-9A-Za-z][0-9A-Za-z /\-.]{3,24})",
+    r"(?:date\s*of\s*mfg|mfg\.?\s*date|date\s*of\s*packing|pkd[\s.,]*code|pkd\.?\s*date|"
+    r"mfg|mfd|manufactured|manufacturing|packed\s*on|pkd)"
+    r"(?:\s*[.,]?\s*(?:date|code|on))?\s*[:\-.,]{0,4}\s*(?P<value>[0-9A-Za-z][0-9A-Za-z /\-.,]{3,28})",
     re.IGNORECASE,
 )
 
@@ -281,7 +300,13 @@ def parse_date_value(raw: str) -> tuple[date | None, str]:
         return date(_expand_year(int(m["year"])), mo, 1), "MON YYYY"
 
     if m := RE_DATE_MONTH_YEAR.search(text):
-        mo, y = int(m["month"]), _expand_year(int(m["year"]))
+        mo, raw_y = int(m["month"]), m["year"]
+        sep = text[m.start("month") + len(m["month"]) : m.start("year")].strip()
+        # A dot-separated decimal like "10.00" is a price/number, not MM.YY unless
+        # the 2-digit year is in a plausible manufacturing/expiry window (18..39).
+        if sep == "." and len(raw_y) == 2 and not (18 <= int(raw_y) <= 39):
+            return None, "unrecognised"
+        y = _expand_year(int(raw_y))
         if 1 <= mo <= 12:
             return date(y, mo, 1), "MM/YYYY"
         return None, "invalid-month"

@@ -182,8 +182,8 @@ def _contexts(pages: list[PageOcr]) -> list[_Context]:
                 if bx1 >= ax2 - 4:
                     r_dist = (bx1 - ax2) + abs(ay_mid - by_mid) * 1.2
                     row_cands.append((r_dist, b))
-                if by1 >= ay2 - 4:
-                    c_dist = (by1 - ay2) + abs(ax_mid - bx_mid) * 0.6
+                if by1 >= ay1 + 0.35 * (ay2 - ay1) and by_mid > ay_mid and abs(ax_mid - bx_mid) <= max(ax2 - ax1, bx2 - bx1, 80):
+                    c_dist = max(0.0, by1 - ay2) + abs(ax_mid - bx_mid) * 0.6
                     col_cands.append((c_dist, b))
             selected = (
                 [b for _, b in sorted(row_cands, key=lambda kv: kv[0])[:3]]
@@ -251,20 +251,30 @@ def _extract_mrp(ctxs: list[_Context], result: ExtractionResult) -> None:
         if P.RE_INCLUSIVE_TAXES.search(ctx.text):
             result.mrp_inclusive_of_taxes = True
 
-        # A unit sale price (Rule 6(11)) is a lawfully separate declaration, not
-        # a competing MRP. Counting it would wrongly flag LM-PC-012.
-        if P.RE_UNIT_SALE_PRICE.search(ctx.text):
+        # Strip any unit sale price (Rule 6(11)) so it is never mistaken for a
+        # competing MRP, while still allowing combined "MRP Rs. 144.00 Rs. 0.31 per g" lines.
+        mrp_text = P.RE_UNIT_SALE_PRICE.sub(" ", ctx.text)
+        if not mrp_text.strip():
             continue
 
-        if _RE_NUTRITION_CONTEXT.search(ctx.text) and not P.RE_PRICE_CURRENCY.search(ctx.text):
+        if _RE_NUTRITION_CONTEXT.search(mrp_text) and not P.RE_PRICE_CURRENCY.search(mrp_text):
             continue
 
-        for m in P.RE_MRP_LABELLED.finditer(ctx.text):
-            trailing = ctx.text[m.end() :]
+        if _is_date_value_box(ctx.primary) is not None:
+            continue
+
+        for m in P.RE_MRP_LABELLED.finditer(mrp_text):
+            trailing = mrp_text[m.end() :]
             if re.match(r"^\s*(?:g|gm|gms|mg|kg|ml|l|kcal|%)\b", trailing, re.IGNORECASE):
                 continue
-            amount = P.normalize_number(m["amount"])
-            if amount is None or amount <= 0:
+            raw_amt = m["amount"]
+            if ("/" in raw_amt or "-" in raw_amt) and P.parse_date_value(raw_amt)[0] is not None:
+                continue
+            # Reject 6+ digit bare integers (barcodes/dates) without decimals.
+            if "." not in raw_amt and len(re.sub(r"\D", "", raw_amt)) >= 6:
+                continue
+            amount = P.normalize_number(raw_amt)
+            if amount is None or amount <= 0 or amount > 500000:
                 continue
             labelled.append(
                 FieldCandidate(
@@ -277,12 +287,17 @@ def _extract_mrp(ctxs: list[_Context], result: ExtractionResult) -> None:
                 )
             )
 
-        if not P.RE_MRP_LABELLED.search(ctx.text):
-            for m in P.RE_PRICE_CURRENCY.finditer(ctx.text):
-                if P.RE_PER_UNIT_SUFFIX.match(ctx.text[m.end() :]):
+        if not P.RE_MRP_LABELLED.search(mrp_text):
+            for m in P.RE_PRICE_CURRENCY.finditer(mrp_text):
+                if P.RE_PER_UNIT_SUFFIX.match(mrp_text[m.end() :]):
                     continue
-                amount = P.normalize_number(m["amount"])
-                if amount is None or amount <= 0:
+                raw_amt = m["amount"]
+                if P.parse_date_value(raw_amt)[0] is not None:
+                    continue
+                if "." not in raw_amt and len(re.sub(r"\D", "", raw_amt)) >= 6:
+                    continue
+                amount = P.normalize_number(raw_amt)
+                if amount is None or amount <= 0 or amount > 500000:
                     continue
                 bare.append(
                     FieldCandidate(
@@ -392,8 +407,10 @@ def _extract_unit_sale_price(ctxs: list[_Context], result: ExtractionResult) -> 
     cands = []
     for ctx in ctxs:
         for m in P.RE_UNIT_SALE_PRICE.finditer(ctx.text):
-            amount = P.normalize_number(m["amount"])
-            unit = P.canonical_unit(m["unit"])
+            raw_amt = m.group("amount") or m.group("amount2")
+            raw_unit = m.group("unit") or m.group("unit2")
+            amount = P.normalize_number(raw_amt)
+            unit = P.canonical_unit(raw_unit)
             if amount is None or not unit:
                 continue
             cands.append(
@@ -432,6 +449,8 @@ def _is_plausible_entity(name: str) -> bool:
         return False
     if P.RE_PRICE_CURRENCY.search(name):
         return False
+    if re.search(r"\b(?:scan\s+the\s+barcode|smart\s+consumer|for\s+details|regulatory|address\s+or\s+tel|tel\.?\s*no)\b", name, re.IGNORECASE):
+        return False
     # An organisation name must contain some letters, not just digits/symbols.
     letters = sum(ch.isalpha() for ch in name)
     return letters >= 3 and letters / len(name) >= 0.4
@@ -462,6 +481,61 @@ def _extract_entities(ctxs: list[_Context], result: ExtractionResult) -> None:
             )
         if best := _best(cands):
             result.fields[field] = best
+
+    # Fallback when "Mfd./Mktd." before "by: <Company Pvt Ltd>" was clipped at a fold.
+    if not result.has(DF.MANUFACTURER_NAME):
+        by_re = re.compile(
+            r"^\s*by\s*[:\-]\s*(?P<name>.+?\b(?:private\s+limited|pvt\.?\s*ltd\.?|limited|ltd\.?|llp)\b)",
+            re.IGNORECASE,
+        )
+        cands = []
+        for ctx in ctxs:
+            if ctx.is_adjacent:
+                continue
+            m = by_re.search(ctx.text)
+            if not m:
+                continue
+            name = _clean_entity(m["name"])
+            if _is_plausible_entity(name):
+                cands.append(
+                    FieldCandidate(
+                        value=name,
+                        normalized_value=name.lower(),
+                        confidence=_confidence(ctx, 0.80),
+                        ref=ctx.ref(),
+                    )
+                )
+        if best := _best(cands):
+            result.fields[DF.MANUFACTURER_NAME] = best
+
+    # Fallback when "Marketed/Manufactured by:" was cut off above the Consumer Care
+    # office block (e.g. "CONSUMER CARE OFFICE, ITC LIMITED,").
+    if not result.has(DF.MANUFACTURER_NAME):
+        care_co_re = re.compile(
+            r"(?:consumer\s*care\s*(?:office|cell)?|customer\s*care|contact)\s*[,:\-]?\s*"
+            r"(?P<name>[A-Z][A-Za-z0-9 &.\-]{2,60}?\b(?:PRIVATE\s+LIMITED|PVT\.?\s*LTD\.?|LIMITED|LTD\.?|LLP)\b)",
+            re.IGNORECASE,
+        )
+        cands = []
+        for ctx in ctxs:
+            if ctx.is_adjacent:
+                continue
+            m = care_co_re.search(ctx.text)
+            if not m:
+                continue
+            name = _clean_entity(m["name"])
+            if _is_plausible_entity(name):
+                cands.append(
+                    FieldCandidate(
+                        value=name,
+                        normalized_value=name.lower(),
+                        confidence=_confidence(ctx, 0.78),
+                        ref=ctx.ref(),
+                        note="Company identity extracted from Consumer Care office declaration.",
+                    )
+                )
+        if best := _best(cands):
+            result.fields[DF.MANUFACTURER_NAME] = best
 
     # Address: the line following the entity name is the conventional layout.
     _extract_addresses(ctxs, result)
@@ -536,6 +610,7 @@ def _extract_addresses(ctxs: list[_Context], result: ExtractionResult) -> None:
         ctx for ctx in ctxs
         if not ctx.is_adjacent and _ADDRESS_HINT.search(ctx.text) and len(ctx.text) > 10
         and sum(c.isalpha() for c in ctx.text) >= 6
+        and not re.match(r"^\s*(?:by\s*:|mfd\.?\s*by|mktd\.?\s*by|pkd\.?\s*by)", ctx.text, re.IGNORECASE)
     ]
     if not address_ctxs:
         return
@@ -559,9 +634,22 @@ def _extract_addresses(ctxs: list[_Context], result: ExtractionResult) -> None:
             below or same_page,
             key=lambda c: (0 if _RE_PIN_CODE.search(c.text) else 1, abs(c.primary.line_index - anchor.ref.ocr_index)),
         )
+        # If an adjacent line in the same column sits directly above the PIN line
+        # (and below the entity name), prepend it so street/unit + city stay whole.
+        addr_text = P.normalize_text(chosen.text)
+        above = [
+            c for c in same_page
+            if c is not chosen
+            and anchor.ref.ocr_index < c.primary.line_index < chosen.primary.line_index
+            and abs(c.primary.bbox[0] - chosen.primary.bbox[0]) <= 60
+            and 0 <= chosen.primary.bbox[1] - c.primary.bbox[3] <= max(24, chosen.primary.height * 1.5)
+        ]
+        if above:
+            prev_line = max(above, key=lambda c: c.primary.line_index)
+            addr_text = f"{P.normalize_text(prev_line.text)} {addr_text}"
         result.fields[addr_field] = FieldCandidate(
-            value=P.normalize_text(chosen.text),
-            normalized_value=P.normalize_text(chosen.text).lower(),
+            value=addr_text,
+            normalized_value=addr_text.lower(),
             confidence=_confidence(chosen, 0.72),
             source=ExtractionSource.HEURISTIC,
             ref=chosen.ref(),
@@ -590,6 +678,17 @@ def _extract_country(ctxs: list[_Context], result: ExtractionResult) -> None:
         result.fields[DF.COUNTRY_OF_ORIGIN] = best
 
 
+_RE_COMMODITY_GENERIC = re.compile(
+    r"\b(?:"
+    r"sandwich\s+biscuits?|glucose\s+biscuits?|creme\s+biscuits?|cream\s+biscuits?|"
+    r"wafer\s+biscuits?|filled\s+(?:wafer\s+)?biscuits?|filled\s+cookies?|"
+    r"potato\s+chips|potato\s+wafers|instant\s+noodles|rolled\s+oats|"
+    r"roasted\s*&?\s*salted\s+pistachios|pistachios|biscuits?|cookies?|namkeen|wafers|noodles"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
 def _extract_generic_name(ctxs: list[_Context], result: ExtractionResult) -> None:
     cands = []
     for ctx in ctxs:
@@ -609,6 +708,32 @@ def _extract_generic_name(ctxs: list[_Context], result: ExtractionResult) -> Non
         )
     if best := _best(cands):
         result.fields[DF.GENERIC_NAME] = best
+    else:
+        # Fallback: detect explicit commodity noun phrases on non-ingredient lines
+        # (e.g. "Sandwich Biscuit", "Potato Chips") rather than bare brand words.
+        fallback_cands = []
+        for ctx in ctxs:
+            if ctx.is_adjacent:
+                continue
+            if re.search(r"\b(?:ingredients?|nutrition|serving|per\s+serve|approx|recipe|cake)\b", ctx.text, re.IGNORECASE):
+                continue
+            m = _RE_COMMODITY_GENERIC.search(ctx.text)
+            if not m:
+                continue
+            phrase = m.group(0).strip()
+            # Prefer multi-word generic descriptions ("Sandwich Biscuit") over single words.
+            base = 0.84 if " " in phrase else 0.72
+            fallback_cands.append(
+                FieldCandidate(
+                    value=phrase.title(),
+                    normalized_value=phrase.lower(),
+                    confidence=_confidence(ctx, base),
+                    ref=ctx.ref(),
+                    note="Common commodity description detected on package.",
+                )
+            )
+        if best_fb := _best(fallback_cands):
+            result.fields[DF.GENERIC_NAME] = best_fb
 
     _extract_brand_name(ctxs, result)
 
@@ -625,14 +750,19 @@ def _extract_brand_name(ctxs: list[_Context], result: ExtractionResult) -> None:
         return
 
     def is_plausible_brand(ctx: _Context) -> bool:
-        t = ctx.text
-        if len(t) < 3 or len(t) > 40:
+        t = ctx.text.strip()
+        if len(t) < 3 or len(t) > 36:
             return False
-        if any(ch.isdigit() for ch in t):
+        if any(ch.isdigit() for ch in t) or any(ch in t for ch in (":", "=", "#", "@")):
+            return False
+        if t.lower().strip(".,;:-") in {"brand", "fssai", "lot", "lot no", "lot no.", "pkd", "mrp"}:
             return False
         return not re.search(
             r"\b(?:mrp|net|qty|quantity|mfg|mfd|best\s*before|consumer|customer|"
-            r"care|origin|manufactured|packed|price|ingredients)\b",
+            r"care|origin|manufactured|packed|price|ingredients|storage|conditions|"
+            r"owner'?s|address|scan|qr\s*code|details|information|jumbo|family|"
+            r"pack|saver|combo|offer|value|creative|visualization|flavoured|"
+            r"suggest|dunking|extra|free|bonus|the\s+original)\b",
             t, re.IGNORECASE,
         )
 
@@ -776,12 +906,14 @@ def _extract_dates(ctxs: list[_Context], result: ExtractionResult) -> None:
             result.fields[DF.BEST_BEFORE] = best_alt
 
     _pair_shifted_date_column(pages_from_ctxs(ctxs), result)
+    _split_coding_date_pair(ctxs, result)
+    _pair_mrp_usp_block(pages_from_ctxs(ctxs), result)
 
 
 def pages_from_ctxs(ctxs: list[_Context]) -> list[PageOcr]:
-    seen: dict[str, PageOcr] = {}
+    seen: dict[int, PageOcr] = {}
     for ctx in ctxs:
-        seen.setdefault(ctx.page.image_key, ctx.page)
+        seen.setdefault(id(ctx.page), ctx.page)
     return list(seen.values())
 
 
@@ -837,8 +969,17 @@ def _pair_shifted_date_column(pages: list[PageOcr], result: ExtractionResult) ->
         if len(date_boxes) < 2:
             continue
 
-        # Take the two closest date boxes in the same x-column.
-        d0, d1 = date_boxes[0], date_boxes[1]
+        # Deduplicate overlapping/repeated dates at the same vertical band.
+        dedup_dates = []
+        for item in date_boxes:
+            if dedup_dates and item[1] == dedup_dates[-1][1] and abs(item[0].bbox[1] - dedup_dates[-1][0].bbox[1]) < 40:
+                continue
+            dedup_dates.append(item)
+        if len(dedup_dates) < 2:
+            continue
+
+        # Take the two closest date boxes in the same x-column, ensuring Use By > PKD.
+        d0, d1 = dedup_dates[0], dedup_dates[1]
         if abs(d0[0].bbox[0] - d1[0].bbox[0]) > 80:
             continue
         if d0[1] > d1[1] and labels[0][1] is DF.MANUFACTURE_DATE:
@@ -846,6 +987,8 @@ def _pair_shifted_date_column(pages: list[PageOcr], result: ExtractionResult) ->
 
         for (lbl, field), (box, parsed, fmt, txt) in zip(labels, (d0, d1)):
             existing = result.fields.get(field)
+            # Allow replacing weak adjacent matches when a shifted 2D column
+            # aligns cleanly, or if existing date matches the other date.
             if existing is not None and not existing.is_adjacent:
                 continue
             result.fields[field] = FieldCandidate(
@@ -859,6 +1002,132 @@ def _pair_shifted_date_column(pages: list[PageOcr], result: ExtractionResult) ->
                 note=f"Matched from aligned date column ({fmt}).",
                 is_adjacent=True,
             )
+
+
+def _split_coding_date_pair(ctxs: list[_Context], result: ExtractionResult) -> None:
+    """Split '16 NOV26/14 MAY27' coding-window pairs into MFG and BEST_BEFORE."""
+    if result.has(DF.MANUFACTURE_DATE) and result.has(DF.BEST_BEFORE):
+        return
+    for ctx in ctxs:
+        if "/" not in ctx.text:
+            continue
+        # Only split when paired with or adjacent to a coding/date label.
+        if not re.search(r"\b(?:mfd|mfg|pkd|use\s*by|best\s*before)\b", ctx.text, re.IGNORECASE) and not ctx.is_adjacent:
+            continue
+        parts = [p.strip() for p in ctx.text.split("/") if p.strip()]
+        if len(parts) < 2:
+            continue
+        parsed_dates: list[tuple[date, str, str]] = []
+        for part in parts:
+            cleaned = _clean_date_capture(part)
+            d, fmt = P.parse_date_value(cleaned)
+            if d is not None:
+                parsed_dates.append((d, fmt, cleaned))
+        if len(parsed_dates) < 2:
+            continue
+        parsed_dates.sort(key=lambda item: item[0])
+        early_d, early_fmt, early_txt = parsed_dates[0]
+        late_d, late_fmt, late_txt = parsed_dates[-1]
+        if late_d <= early_d:
+            continue
+        if not result.has(DF.MANUFACTURE_DATE):
+            result.fields[DF.MANUFACTURE_DATE] = FieldCandidate(
+                value=early_txt,
+                normalized_value=early_d.isoformat(),
+                confidence=_confidence(ctx, 0.86),
+                ref=ctx.ref(),
+                note=f"Extracted earlier date from coding-window pair ({early_fmt}).",
+                is_adjacent=ctx.is_adjacent,
+            )
+        if not result.has(DF.BEST_BEFORE):
+            result.fields[DF.BEST_BEFORE] = FieldCandidate(
+                value=late_txt,
+                normalized_value=late_d.isoformat(),
+                confidence=_confidence(ctx, 0.86),
+                ref=ctx.ref(),
+                note=f"Extracted expiry/best-before date from coding-window pair ({late_fmt}).",
+                is_adjacent=ctx.is_adjacent,
+            )
+        break
+
+
+def _pair_mrp_usp_block(pages: list[PageOcr], result: ExtractionResult) -> None:
+    """Pair 'MRP / (Rs. per g)' declaration blocks with '370.00/(0.80)' or '10.00  0.17/g' boxes."""
+    re_mrp_usp_space = re.compile(
+        rf"(?<!\d)(?P<mrp>\d[\d,]*\.\d{{2}})\s+(?:₹|rs\.?)?\s*(?P<usp>\d+\.\d{{2}})\s*/\s*(?P<unit>{P._UNIT_ALTERNATION})\b",
+        re.IGNORECASE,
+    )
+    for page in pages:
+        mrp_labels = [
+            b for b in page.boxes
+            if re.search(r"\b(?:m\.?\s?r\.?\s?p\.?|maximum\s+retail\s+price)\b", b.text, re.IGNORECASE)
+        ]
+        usp_headers = [
+            (b, P.RE_USP_UNIT_HEADER.search(P.normalize_text(b.text)))
+            for b in page.boxes
+        ]
+        usp_headers = [(b, m) for b, m in usp_headers if m is not None]
+
+        if not mrp_labels:
+            continue
+
+        for box in page.boxes:
+            norm = P.normalize_text(box.text)
+            m = P.RE_MRP_USP_PAIR.search(norm)
+            m2 = None if m else re_mrp_usp_space.search(norm)
+            if not m and not m2:
+                continue
+            bx1, by1, bx2, by2 = box.bbox
+            b_cy = (by1 + by2) / 2.0
+            # Accept either right-hand or left-hand (180°-rotated) values near an MRP label.
+            near_mrp = any(
+                (bx1 >= lbl.bbox[2] - 20 or bx2 <= lbl.bbox[0] + 20)
+                and abs(b_cy - (lbl.bbox[1] + lbl.bbox[3]) / 2.0) <= max(140, lbl.height * 4)
+                for lbl in mrp_labels
+            )
+            if not near_mrp:
+                continue
+
+            hit = m or m2
+            mrp_val = P.normalize_number(hit["mrp"])
+            usp_val = P.normalize_number(hit["usp"])
+            if mrp_val is not None and mrp_val > 0 and not result.has(DF.RETAIL_SALE_PRICE):
+                cand = FieldCandidate(
+                    value=f"₹{mrp_val:,.2f}",
+                    normalized_value=f"{mrp_val:.2f}",
+                    confidence=round(min(0.94, 0.90 * (0.55 + 0.45 * box.confidence)), 4),
+                    ref=SourceRef(
+                        image_key=page.image_key, ocr_index=box.line_index,
+                        bbox=box.bbox, raw_text=box.text, ocr_confidence=box.confidence,
+                    ),
+                    note="Extracted from paired MRP/(USP) declaration block.",
+                    is_adjacent=True,
+                )
+                result.fields[DF.RETAIL_SALE_PRICE] = cand
+                if all(c.normalized_value != cand.normalized_value for c in result.price_candidates):
+                    result.price_candidates.insert(0, cand)
+
+            if usp_val is not None and usp_val > 0 and not result.has(DF.UNIT_SALE_PRICE):
+                unit = P.canonical_unit(m2["unit"]) if m2 else "g"
+                if not m2 and usp_headers:
+                    best_hdr, best_m = min(
+                        usp_headers,
+                        key=lambda hm: abs((hm[0].bbox[1] + hm[0].bbox[3]) / 2 - b_cy),
+                    )
+                    unit = P.canonical_unit(best_m["unit"]) or "g"
+                unit = unit or "g"
+                result.fields[DF.UNIT_SALE_PRICE] = FieldCandidate(
+                    value=f"₹{usp_val:,.2f} per {unit}",
+                    normalized_value=f"{usp_val:.2f}|{unit}",
+                    confidence=round(min(0.92, 0.88 * (0.55 + 0.45 * box.confidence)), 4),
+                    ref=SourceRef(
+                        image_key=page.image_key, ocr_index=box.line_index,
+                        bbox=box.bbox, raw_text=box.text, ocr_confidence=box.confidence,
+                    ),
+                    note="Extracted from paired MRP/(USP) declaration block.",
+                    is_adjacent=True,
+                )
+            break
 
 
 def reconcile_future_mfg_date(result: ExtractionResult, pages: list[PageOcr]) -> bool:

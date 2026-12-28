@@ -350,6 +350,14 @@ def run_inspection(
         outcome.warnings.append("No images were supplied for inspection.")
         return outcome
 
+    seen_keys: dict[str, int] = {}
+    for upload in uploads:
+        base = upload.image_key
+        count = seen_keys.get(base, 0) + 1
+        seen_keys[base] = count
+        if count > 1:
+            upload.image_key = f"{base}_{count}"
+
     # --- Perception ------------------------------------------------------- #
     def _safe(upload):
         try:

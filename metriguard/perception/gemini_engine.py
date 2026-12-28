@@ -286,7 +286,10 @@ class GroqEngine:
     def run(self, image_bgr: np.ndarray, min_confidence: float = 0.0) -> OcrOutput:
         import base64
 
-        import httpx
+        try:
+            import httpx
+        except ImportError:
+            import httpx2 as httpx
 
         started = time.perf_counter()
         h, w = image_bgr.shape[:2]

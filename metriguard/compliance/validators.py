@@ -493,7 +493,19 @@ def validate_mrp_currency(ctx: EvaluationContext) -> CheckOutcome:
     cand = ctx.extraction.get(DF.RETAIL_SALE_PRICE)
     raw = (cand.ref.raw_text if cand and cand.ref else ctx.value(DF.RETAIL_SALE_PRICE)).lower()
 
-    if any(tok in raw for tok in P.CURRENCY_TOKENS):
+    has_indian = any(tok in raw for tok in P.CURRENCY_TOKENS)
+    if not has_indian and cand and cand.ref:
+        # Also accept when the MRP label box on the same page carries ₹/Rs./INR
+        # (common in two-column layouts where "MRP. ₹" sits beside "10.00").
+        page = next((p for p in ctx.pages if p.image_key == cand.ref.image_key), None)
+        if page is not None:
+            has_indian = any(
+                re.search(r"\bm\.?\s?r\.?\s?p\.?", b.text, re.IGNORECASE)
+                and any(tok in b.text.lower() for tok in P.CURRENCY_TOKENS)
+                for b in page.boxes
+            )
+
+    if has_indian:
         return CheckOutcome(
             result=CR.PASS, field=DF.RETAIL_SALE_PRICE, expected=expected,
             detected=ctx.value(DF.RETAIL_SALE_PRICE),

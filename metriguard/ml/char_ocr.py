@@ -1,7 +1,7 @@
-"""Custom self-made ML OCR engine (CV line/character segmenter + trained MLP).
+"""Custom self-made ML OCR engine (CV line/character segmenter + trained PyTorch CNN).
 
-Replaces pretrained third-party OCR engines (RapidOCR / PP-OCRv6 / Tesseract)
-with a model trained from scratch on synthetic multi-font glyph data.
+Uses a custom Convolutional Neural Network (``CharOCRCNN``) trained from
+scratch on synthetic multi-font & augmented glyph patches.
 """
 
 from __future__ import annotations
@@ -11,15 +11,59 @@ import time
 from pathlib import Path
 
 import cv2
-import joblib
 import numpy as np
 
-from .char_features import extract_batch_features
+from .char_features import CNN_PATCH_SIZE, extract_cnn_batch
 
 logger = logging.getLogger(__name__)
 
-MODEL_PATH = Path(__file__).resolve().parent / "models" / "char_ocr_mlp.joblib"
-ENGINE_CUSTOM_ML = "CustomML-OCR (MLP / scikit-learn)"
+MODEL_PATH = Path(__file__).resolve().parent / "models" / "char_ocr_cnn.pt"
+ENGINE_CUSTOM_ML = "CustomML-OCR (PyTorch CNN)"
+
+
+def build_char_cnn(num_classes: int):
+    """Construct the PyTorch 2D Convolutional Neural Network for glyph OCR."""
+    import torch
+    import torch.nn as nn
+
+    class CharOCRCNN(nn.Module):
+        def __init__(self, n_classes: int) -> None:
+            super().__init__()
+            self.features = nn.Sequential(
+                nn.Conv2d(1, 32, kernel_size=3, padding=1),
+                nn.BatchNorm2d(32),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(32, 32, kernel_size=3, padding=1),
+                nn.BatchNorm2d(32),
+                nn.ReLU(inplace=True),
+                nn.MaxPool2d(2),  # 32 -> 16
+
+                nn.Conv2d(32, 64, kernel_size=3, padding=1),
+                nn.BatchNorm2d(64),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(64, 64, kernel_size=3, padding=1),
+                nn.BatchNorm2d(64),
+                nn.ReLU(inplace=True),
+                nn.MaxPool2d(2),  # 16 -> 8
+
+                nn.Conv2d(64, 128, kernel_size=3, padding=1),
+                nn.BatchNorm2d(128),
+                nn.ReLU(inplace=True),
+                nn.AdaptiveAvgPool2d((2, 2)),
+            )
+            self.head = nn.Sequential(
+                nn.Linear(128 * 2 * 2 + 2, 192),
+                nn.BatchNorm1d(192),
+                nn.ReLU(inplace=True),
+                nn.Dropout(0.20),
+                nn.Linear(192, n_classes),
+            )
+
+        def forward(self, x: torch.Tensor, geom: torch.Tensor) -> torch.Tensor:
+            feat = self.features(x).flatten(1)
+            return self.head(torch.cat([feat, geom], dim=1))
+
+    return CharOCRCNN(num_classes)
 
 
 def _find_polarity_boxes(
@@ -258,20 +302,82 @@ def _split_wide_glyphs(
 
 
 class CustomMlOcrEngine:
-    """Custom-trained MLP character recognition + CV line segmentation engine."""
+    """Custom-trained PyTorch CNN character recognition + CV line segmentation."""
 
     name = ENGINE_CUSTOM_ML
 
     def __init__(self, model_path: Path | None = None) -> None:
-        path = model_path or MODEL_PATH
-        if not path.exists():
+        self._backend = "cnn"
+        self._torch_model = None
+        self._patch_size = CNN_PATCH_SIZE
+
+        cnn_path = model_path or MODEL_PATH
+        if not cnn_path.exists():
             raise RuntimeError(
-                f"Custom ML OCR model not found at {path}. "
+                f"Custom PyTorch CNN OCR model not found at {cnn_path}. "
                 "Run `python -m metriguard.ml.train` to train it."
             )
-        bundle = joblib.load(path)
-        self._clf = bundle["classifier"]
-        self._classes = np.asarray(bundle["classes"])
+        try:
+            import torch
+
+            ckpt = torch.load(cnn_path, map_location="cpu", weights_only=False)
+            classes = list(ckpt["classes"])
+            self._patch_size = int(ckpt.get("patch_size", CNN_PATCH_SIZE))
+            model = build_char_cnn(len(classes))
+            model.load_state_dict(ckpt["state_dict"])
+            model.eval()
+            self._torch_model = model
+            self._classes = np.asarray(classes)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Could not load PyTorch CNN OCR model at {cnn_path}: {exc}"
+            ) from exc
+
+    def _predict_probs(self, masks: list[np.ndarray]) -> np.ndarray:
+        import torch
+
+        patches, geom = extract_cnn_batch(masks, size=self._patch_size)
+        with torch.no_grad():
+            logits = self._torch_model(
+                torch.from_numpy(patches),
+                torch.from_numpy(geom),
+            )
+            return torch.softmax(logits, dim=1).cpu().numpy()
+
+    def recognize_crop(self, crop_bgr: np.ndarray, min_confidence: float = 0.0) -> tuple[str, float]:
+        """Recognize text inside an already-localized line crop."""
+        out = self.run(crop_bgr, min_confidence=min_confidence)
+        if not out.boxes:
+            return "", 0.0
+        text = " ".join(b.text for b in out.boxes).strip()
+        conf = float(np.mean([b.confidence for b in out.boxes]))
+        return text, round(conf, 4)
+
+    def has_rupee_symbol(self, crop_bgr: np.ndarray, min_prob: float = 0.70) -> bool:
+        """Return True if our trained PyTorch CNN detects a '₹' glyph in ``crop_bgr``."""
+        if crop_bgr is None or crop_bgr.size == 0:
+            return False
+        matches = np.where(self._classes == "₹")[0]
+        if matches.size == 0:
+            return False
+        rupee_idx = int(matches[0])
+        for rotated in (crop_bgr, cv2.rotate(crop_bgr, cv2.ROTATE_180)):
+            gray = cv2.cvtColor(rotated, cv2.COLOR_BGR2GRAY) if rotated.ndim == 3 else rotated
+            m_dark = cv2.adaptiveThreshold(
+                gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 14
+            )
+            m_light = cv2.adaptiveThreshold(
+                gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, -12
+            )
+            comps = _find_polarity_boxes(gray, m_dark, True) + _find_polarity_boxes(gray, m_light, False)
+            # Only consider character-sized components (avoid tiny noise dots).
+            masks = [c[4] for c in comps if c[3] >= 8 and c[2] >= 4]
+            if not masks:
+                continue
+            probs = self._predict_probs(masks)
+            if float(probs[:, rupee_idx].max()) >= min_prob:
+                return True
+        return False
 
     def run(self, image_bgr: np.ndarray, min_confidence: float = 0.0):
         from ..perception.ocr_engine import OcrBox, OcrOutput
@@ -342,8 +448,7 @@ class CustomMlOcrEngine:
                 elapsed_ms=int((time.perf_counter() - started) * 1000),
             )
 
-        features = extract_batch_features(all_masks)
-        probs = self._clf.predict_proba(features)
+        probs = self._predict_probs(all_masks)
         pred_indices = probs.argmax(axis=1)
         pred_confs = probs[np.arange(len(pred_indices)), pred_indices]
         pred_chars = self._classes[pred_indices]

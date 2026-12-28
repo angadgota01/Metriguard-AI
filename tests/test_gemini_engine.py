@@ -93,3 +93,122 @@ def test_fallback_uses_the_next_engine_when_the_first_fails():
     assert out.ok and out.engine == "Gemini (fake)"
     both_down = FallbackEngine([Down(), Down()]).run(np.zeros((100, 100, 3), np.uint8))
     assert not both_down.ok and "503" in both_down.error
+
+
+def _make_hybrid_stub(local_out: OcrOutput, cloud_engine):
+    """Build a LocalHybridOcrEngine without loading heavy ONNX/CNN weights."""
+    from metriguard.perception.ocr_engine import LocalHybridOcrEngine
+
+    eng = object.__new__(LocalHybridOcrEngine)
+    eng._cnn = None
+    eng._rapid = None
+    eng._rec_only = None
+    eng._cloud_cache_key = "test"
+    eng._cloud_engine = cloud_engine
+    eng._get_cloud_fallback = lambda: cloud_engine
+    return eng
+
+
+def test_local_hybrid_skips_cloud_when_local_output_is_plausible(monkeypatch):
+    import numpy as np
+
+    from metriguard.core.config import get_settings
+
+    monkeypatch.setenv("CLOUD_FALLBACK", "true")
+    get_settings.cache_clear()
+    try:
+        called = []
+
+        class SpyCloud:
+            name = "Gemini (spy)"
+
+            def run(self, image, min_confidence=0.0):
+                called.append(True)
+                return OcrOutput(engine=self.name)
+
+        plausible = FakeGemini(
+            ["Maximum Retail Price: Rs. 249.00", "Net Quantity: 500 g"], {}
+        ).run(np.zeros((100, 100, 3), np.uint8))
+        eng = _make_hybrid_stub(plausible, SpyCloud())
+        out = eng._maybe_cloud_fallback(np.zeros((100, 100, 3), np.uint8), plausible, 0.3)
+        assert out is plausible
+        assert not called
+    finally:
+        get_settings.cache_clear()
+
+
+def test_local_hybrid_falls_back_to_gemini_then_groq_preserving_fields(monkeypatch):
+    import numpy as np
+
+    from metriguard.core.config import get_settings
+    from metriguard.perception.gemini_engine import FallbackEngine
+
+    monkeypatch.setenv("CLOUD_FALLBACK", "true")
+    get_settings.cache_clear()
+    try:
+        class GeminiDown:
+            name, parallel_safe = "Gemini (down)", True
+
+            def run(self, image, min_confidence=0.0):
+                return OcrOutput(engine=self.name, error="503 UNAVAILABLE")
+
+        groq_ok = FakeGemini(
+            ["Maximum Retail Price: Rs. 120.00", "Net Quantity: 250 g"],
+            {"RETAIL_SALE_PRICE": "Rs. 120.00"},
+        )
+        groq_ok.name = "Groq (fake)"
+        groq_ok.parallel_safe = True
+
+        chain = FallbackEngine([GeminiDown(), groq_ok])
+        eng = _make_hybrid_stub(OcrOutput(engine="Local"), chain)
+        empty = OcrOutput(engine=eng.name, boxes=[])
+        out = eng._maybe_cloud_fallback(np.zeros((100, 100, 3), np.uint8), empty, 0.3)
+        assert out.ok
+        assert "Groq (fake)" in out.engine and "fallback from" in out.engine
+        assert out.fields == {"RETAIL_SALE_PRICE": "Rs. 120.00"}
+
+        noisy = FakeGemini(["!@#$ %^&* ()_+"], {}).run(np.zeros((100, 100, 3), np.uint8))
+        out2 = eng._maybe_cloud_fallback(np.zeros((100, 100, 3), np.uint8), noisy, 0.3)
+        assert out2.ok and "Groq (fake)" in out2.engine
+    finally:
+        get_settings.cache_clear()
+
+
+def test_local_hybrid_respects_cloud_fallback_false(monkeypatch):
+    import numpy as np
+
+    from metriguard.core.config import get_settings
+    from metriguard.perception.ocr_engine import LocalHybridOcrEngine
+
+    monkeypatch.setenv("CLOUD_FALLBACK", "false")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    get_settings.cache_clear()
+    try:
+        eng = object.__new__(LocalHybridOcrEngine)
+        eng._cloud_cache_key = None
+        eng._cloud_engine = None
+        assert eng._get_cloud_fallback() is None
+    finally:
+        get_settings.cache_clear()
+
+
+def test_local_hybrid_returns_local_output_if_cloud_raises(monkeypatch):
+    import numpy as np
+
+    from metriguard.core.config import get_settings
+
+    monkeypatch.setenv("CLOUD_FALLBACK", "true")
+    get_settings.cache_clear()
+    try:
+        class Boom:
+            name = "Gemini (boom)"
+
+            def run(self, image, min_confidence=0.0):
+                raise RuntimeError("network down")
+
+        noisy = FakeGemini(["!@#$ %^&* ()_+"], {}).run(np.zeros((100, 100, 3), np.uint8))
+        eng = _make_hybrid_stub(noisy, Boom())
+        out = eng._maybe_cloud_fallback(np.zeros((100, 100, 3), np.uint8), noisy, 0.3)
+        assert out is noisy
+    finally:
+        get_settings.cache_clear()

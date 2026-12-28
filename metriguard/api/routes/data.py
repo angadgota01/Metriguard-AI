@@ -15,9 +15,9 @@ from ..util import records
 router = APIRouter(tags=["data"])
 
 ENGINE_LABELS = {
-    "custom": "Custom MLP (trained in-house, offline)",
-    "rapidocr": "RapidOCR PP-OCR (pretrained, robust on real photographs)",
-    "gemini": "Gemini vision (reads the label through the Gemini API)",
+    "local": "Local Hybrid ML (PP-OCRv6 + PyTorch CNN, offline)",
+    "rapidocr": "RapidOCR PP-OCRv6 (pretrained ONNX, offline)",
+    "gemini": "Gemini vision (cloud API)",
 }
 
 
@@ -26,7 +26,8 @@ def meta() -> dict:
     """Public application metadata (used on the sign-in page)."""
     from ...compliance.engine import load_ruleset
     from ...dataset.off_dataset import load_dataset
-    from ..engines import CLOUD_ENGINES, usable_engines
+    from ...perception.gemini_engine import gemini_configured, groq_configured
+    from ..engines import CLOUD_ENGINES, LOCAL_PRIORITY, usable_engines
 
     settings = get_settings()
     ruleset = load_ruleset()
@@ -35,6 +36,21 @@ def meta() -> dict:
     except Exception:  # pragma: no cover - dataset is optional
         dataset_count = 0
     engines = usable_engines()
+    default_eng = next(
+        (k for k in (*LOCAL_PRIORITY, *CLOUD_ENGINES) if k in engines),
+        next(iter(engines), ""),
+    )
+    fallback_chain = []
+    if settings.cloud_fallback:
+        if gemini_configured():
+            fallback_chain.append("Gemini")
+        if groq_configured():
+            fallback_chain.append("Groq")
+    local_label = (
+        f"Local Hybrid ML (PP-OCRv6 + PyTorch CNN, {' -> '.join(fallback_chain)} fallback)"
+        if fallback_chain
+        else ENGINE_LABELS["local"]
+    )
     return {
         "app": "MetriGuard",
         "ruleset": {
@@ -42,13 +58,38 @@ def meta() -> dict:
             "version": ruleset.get("version", ""),
             "rule_count": len(ruleset.get("rules", [])),
         },
-        "engines": [{"key": k, "label": str(v) if k in CLOUD_ENGINES else ENGINE_LABELS.get(k, str(v))} for k, v in engines.items()],
-        "default_engine": next((k for k in CLOUD_ENGINES if k in engines), next(iter(engines), "")),
-        "llm_enabled": False,
+        "engines": [
+            {
+                "key": k,
+                "label": (
+                    local_label
+                    if k == "local"
+                    else (str(v) if k in CLOUD_ENGINES else ENGINE_LABELS.get(k, str(v)))
+                ),
+            }
+            for k, v in engines.items()
+        ],
+        "default_engine": default_eng,
+        "llm_enabled": settings.llm_enabled,
         "dataset_count": dataset_count,
         "max_upload_mb": settings.max_upload_mb,
         "allowed_image_types": list(settings.allowed_image_types),
     }
+
+
+@router.get("/ml/metrics")
+def ml_metrics(_: CurrentUser = Depends(current_user)) -> dict:
+    """Training and validation metrics for the custom-trained PyTorch CNN and Field Retriever."""
+    import json
+    from ...ml.train import METRICS_PATH
+
+    if not METRICS_PATH.exists():
+        return {"available": False}
+    try:
+        data = json.loads(METRICS_PATH.read_text(encoding="utf-8"))
+        return {"available": True, **data}
+    except (OSError, ValueError):
+        return {"available": False}
 
 
 # --------------------------------------------------------------------------- #
@@ -149,7 +190,7 @@ def benchmark(engine: str = "", _: CurrentUser = Depends(require("inspection.vie
     items = list(_items_cached())
     engines = {}
     frames = {}
-    for key in ("custom", "rapidocr"):
+    for key in ("local", "custom", "rapidocr"):
         df = results_frame(key, items)
         if df.empty:
             continue
@@ -157,7 +198,7 @@ def benchmark(engine: str = "", _: CurrentUser = Depends(require("inspection.vie
         engines[key] = {"label": ENGINE_LABELS.get(key, key), "available": key in available_engines(),
                         **summarise(df)}
 
-    gallery_key = engine if engine in frames else ("rapidocr" if "rapidocr" in frames else next(iter(frames), ""))
+    gallery_key = engine if engine in frames else ("local" if "local" in frames else ("rapidocr" if "rapidocr" in frames else next(iter(frames), "")))
     rows = []
     panel_mix = []
     histogram = {}

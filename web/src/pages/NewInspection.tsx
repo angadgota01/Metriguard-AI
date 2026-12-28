@@ -70,10 +70,13 @@ export default function NewInspection() {
   const [scenario, setScenario] = useState<Scenario | null>(null);
   const [location, setLocation] = useState("");
   const [remarks, setRemarks] = useState("");
+  const [engine, setEngine] = useState("");
   const useLlm = false;
   const [cal, setCal] = useState<Cal>(CAL_DEFAULT);
   const [stage, setStage] = useState(0);
   const [loadError, setLoadError] = useState("");
+
+  const activeEngine = engine || meta.data?.default_engine || "local";
 
   useEffect(() => () => staged.forEach((s) => URL.revokeObjectURL(s.url)), []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -92,7 +95,7 @@ export default function NewInspection() {
       });
       fd.append("location", location);
       fd.append("remarks", remarks);
-      fd.append("engine", "gemini");
+      fd.append("engine", activeEngine);
       fd.append("use_llm", String(useLlm));
       fd.append("calibration", JSON.stringify(cal));
       if (scenario) fd.append("demo_scenario", scenario.key);
@@ -203,6 +206,15 @@ export default function NewInspection() {
           <Card>
             <CardHeader title="Details" />
             <div className="space-y-4">
+              {meta.data && meta.data.engines.length > 0 && (
+                <Field label="OCR & ML model">
+                  <select className="input text-[12.5px]" value={activeEngine} onChange={(e) => setEngine(e.target.value)}>
+                    {meta.data.engines.map((e) => (
+                      <option key={e.key} value={e.key}>{e.label}</option>
+                    ))}
+                  </select>
+                </Field>
+              )}
               <Field label="Location / premises">
                 <input className="input" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Metro Retail, Koramangala, Bengaluru" />
               </Field>
@@ -231,8 +243,8 @@ export default function NewInspection() {
               <>
                 {run.error && <Alert tone="error" className="mb-4">{(run.error as Error).message}</Alert>}
                 {meta.data && meta.data.engines.length === 0 && (
-                  <Alert tone="warning" className="mb-4" title="No online model configured">
-                    Add GEMINI_API_KEY or GROQ_API_KEY to the .env file and restart the server.
+                  <Alert tone="warning" className="mb-4" title="No OCR engine configured">
+                    Train the local ML models (`python3 -m metriguard.ml.train`) or configure an API key in .env.
                   </Alert>
                 )}
                 <Button variant="primary" className="w-full" icon={Layers} disabled={!staged.length || meta.data?.engines.length === 0} onClick={() => run.mutate()}>

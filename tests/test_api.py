@@ -30,7 +30,44 @@ def test_health_and_meta_are_public(client):
     assert client.get("/api/health").json() == {"status": "ok"}
     meta = client.get("/api/meta").json()
     assert meta["ruleset"]["rule_count"] >= 20
-    assert any(e["key"] == "custom" for e in meta["engines"])
+    assert not any(e["key"] == "custom" for e in meta["engines"])
+    assert any(e["key"] == "local" for e in meta["engines"])
+    assert meta["default_engine"] == "local"
+    assert not any(e["key"] in ("gemini", "groq") for e in meta["engines"])
+
+
+def test_meta_exposes_gemini_and_groq_as_fallback_when_configured(client, monkeypatch):
+    from metriguard.core.config import get_settings
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setenv("CLOUD_FALLBACK", "true")
+    monkeypatch.delenv("ENABLE_CLOUD_ENGINES", raising=False)
+    get_settings.cache_clear()
+    try:
+        meta = client.get("/api/meta").json()
+        assert meta["default_engine"] == "local"
+        keys = {e["key"]: e["label"] for e in meta["engines"]}
+        assert "gemini" in keys and "groq" in keys
+        assert "Gemini -> Groq fallback" in keys["local"]
+
+        monkeypatch.setenv("ENABLE_CLOUD_ENGINES", "false")
+        meta_off = client.get("/api/meta").json()
+        keys_off = {e["key"] for e in meta_off["engines"]}
+        assert "local" in keys_off
+        assert "gemini" not in keys_off and "groq" not in keys_off
+    finally:
+        get_settings.cache_clear()
+
+
+def test_ml_metrics_endpoint(client):
+    login(client, "inspector", "inspect123")
+    r = client.get("/api/ml/metrics")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["available"] is True
+    assert data["char_ocr"]["val_accuracy"] >= 0.85
+    assert data["field_retriever"]["val_accuracy"] >= 0.90
 
 
 def test_protected_endpoints_require_a_session(client):
@@ -75,7 +112,7 @@ def test_full_inspection_workflow(client):
     login(client, "inspector", "inspect123")
     files, cats = _scenario_upload(client, "DEMO_2_MISSING")
     r = client.post("/api/inspections/analyze", files=files, data={
-        "categories": cats, "engine": "custom", "location": "Test premises",
+        "categories": cats, "engine": "local", "location": "Test premises",
         "calibration": json.dumps({"enabled": False}), "demo_scenario": "DEMO_2_MISSING",
     })
     assert r.status_code == 201, r.text
@@ -120,7 +157,7 @@ def test_inspector_may_discard_own_unreviewed_inspection(client):
     login(client, "inspector", "inspect123")
     files, cats = _scenario_upload(client, "DEMO_1_COMPLIANT")
     inspection_id = client.post("/api/inspections/analyze", files=files,
-                                data={"categories": cats, "engine": "custom"}).json()["id"]
+                                data={"categories": cats, "engine": "local"}).json()["id"]
     assert client.delete(f"/api/inspections/{inspection_id}").status_code == 200
     assert client.get(f"/api/inspections/{inspection_id}").status_code == 404
 
@@ -155,7 +192,7 @@ def test_admin_can_clear_and_reseed_demo_data(client):
     login(client, "admin", "admin123")
     files, cats = _scenario_upload(client, "DEMO_2_MISSING")
     inspection_id = client.post("/api/inspections/analyze", files=files, data={
-        "categories": cats, "engine": "custom", "demo_scenario": "DEMO_2_MISSING",
+        "categories": cats, "engine": "local", "demo_scenario": "DEMO_2_MISSING",
     }).json()["id"]
     vid = client.get(f"/api/inspections/{inspection_id}").json()["violations"][0]["id"]
     client.post(f"/api/violations/{vid}/decision", json={"action": "confirm", "comment": "x"})

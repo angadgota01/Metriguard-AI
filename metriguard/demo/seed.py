@@ -49,18 +49,11 @@ def demo_data_exists() -> bool:
 
 
 def _seed_engine(build_engine):
-    """Online engine for demo data; local only when explicitly allowed (tests)."""
-    import os
+    """Use the configured local engine by default (no cloud API key required)."""
+    from ..core.config import get_settings
 
-    from ..perception.gemini_engine import gemini_configured, groq_configured
-
-    if gemini_configured():
-        return build_engine("gemini")
-    if groq_configured():
-        return build_engine("groq")
-    if os.environ.get("ALLOW_LOCAL_ENGINES", "").lower() in ("1", "true", "yes"):
-        return build_engine()
-    raise RuntimeError("No online model configured (GEMINI_API_KEY / GROQ_API_KEY).")
+    engine_name = (get_settings().ocr_engine or "local").strip().lower()
+    return build_engine(engine_name)
 
 
 def seed_demo_data(*, force: bool = False, history_per_scenario: int = 3) -> int:
