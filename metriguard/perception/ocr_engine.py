@@ -325,6 +325,28 @@ class LocalHybridOcrEngine:
                         best_boxes = self._rotate_boxes_back(rot_out.boxes, rot_code, w, h)
             rapid_out.boxes = best_boxes
 
+        # Fallback contrast/resolution enhancement for low-contrast or small photos.
+        cur_plaus = text_plausibility([b.text for b in rapid_out.boxes])
+        if len(rapid_out.boxes) <= 10 or cur_plaus < 0.72:
+            cur_score = sum(len(b.text.strip()) for b in rapid_out.boxes) * cur_plaus
+            lab = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2LAB)
+            l_ch, a_ch, b_ch = cv2.split(lab)
+            l_eq = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l_ch)
+            enhanced = cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+            scale = 1.5 if max(h, w) < 1100 else 1.0
+            if scale != 1.0:
+                enhanced = cv2.resize(enhanced, None, fx=scale, fy=scale, interpolation=cv2.INTER_LANCZOS4)
+            enh_out = self._rapid.run(enhanced, min_confidence=0.0)
+            if enh_out.boxes:
+                enh_score = sum(len(b.text.strip()) for b in enh_out.boxes) * text_plausibility([b.text for b in enh_out.boxes])
+                if enh_score > cur_score * 1.12:
+                    if scale != 1.0:
+                        for box in enh_out.boxes:
+                            box.polygon = [[px / scale, py / scale] for px, py in box.polygon]
+                            box.bbox = _polygon_to_bbox(box.polygon)
+                            box.char_height_px = round(box.char_height_px / scale, 2)
+                    rapid_out.boxes = enh_out.boxes
+
         import re
         re_mrp_any = re.compile(r"\bm\.?\s?r\.?\s?p(?:\.|t\b|\b)", re.IGNORECASE)
         re_date_lbl = re.compile(r"\b(?:mfd|mfg|pkd|use\s*by|best\s*before|juce\s*by|juse\s*by)\b", re.IGNORECASE)

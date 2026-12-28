@@ -49,6 +49,7 @@ logger = logging.getLogger(__name__)
 METRICS_PATH = CHAR_MODEL_PATH.parent / "training_metrics.json"
 
 _FONT_PATHS = [
+    # macOS
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/System/Library/Fonts/Supplemental/Verdana.ttf",
@@ -56,10 +57,20 @@ _FONT_PATHS = [
     "/System/Library/Fonts/Supplemental/Courier New.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
     "/System/Library/Fonts/Menlo.ttc",
+    # Linux
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    # Windows (sans, bold, wide, monospace, modern sans, serif)
+    "C:/Windows/Fonts/arial.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+    "C:/Windows/Fonts/verdana.ttf",
+    "C:/Windows/Fonts/trebuc.ttf",
+    "C:/Windows/Fonts/cour.ttf",
+    "C:/Windows/Fonts/calibri.ttf",
+    "C:/Windows/Fonts/consola.ttf",
+    "C:/Windows/Fonts/georgia.ttf",
 ]
 
 
@@ -98,21 +109,22 @@ def _render_char_mask(
     arr = np.array(img, dtype=np.uint8)
 
     if augment:
-        # Random rotation (-8 to +8 deg) and slight shear.
-        if rng.random() < 0.70:
-            angle = rng.uniform(-8.0, 8.0)
-            m = cv2.getRotationMatrix2D((canvas_size / 2, canvas_size / 2), angle, rng.uniform(0.92, 1.08))
+        # Mild rotation (-6 to +6 deg), scale, and subtle shear (curved packaging).
+        if rng.random() < 0.65:
+            angle = rng.uniform(-6.0, 6.0)
+            m = cv2.getRotationMatrix2D((canvas_size / 2, canvas_size / 2), angle, rng.uniform(0.93, 1.07))
+            m[0, 1] += rng.uniform(-0.05, 0.05)
             arr = cv2.warpAffine(
                 arr, m, (canvas_size, canvas_size),
                 borderValue=bg_val, flags=cv2.INTER_LINEAR,
             )
         # Random slight blur (camera softness / downscaling).
-        if rng.random() < 0.40:
-            arr = cv2.GaussianBlur(arr, (3, 3), sigmaX=rng.uniform(0.3, 0.9))
-        # Random sensor noise.
         if rng.random() < 0.35:
+            arr = cv2.GaussianBlur(arr, (3, 3), sigmaX=rng.uniform(0.25, 0.70))
+        # Random sensor noise.
+        if rng.random() < 0.30:
             noise = rng.normalvariate(0, 1)
-            sigma = rng.uniform(3.0, 9.0)
+            sigma = rng.uniform(2.0, 6.0)
             np_rng = np.random.default_rng(int(abs(noise) * 10000) + rng.randint(0, 99999))
             noisy = arr.astype(np.float32) + np_rng.normal(0.0, sigma, arr.shape).astype(np.float32)
             arr = np.clip(noisy, 0, 255).astype(np.uint8)
@@ -122,7 +134,7 @@ def _render_char_mask(
         cv2.THRESH_BINARY_INV, 31, 8,
     )
 
-    if augment and rng.random() < 0.30:
+    if augment and rng.random() < 0.15:
         k = np.ones((2, 2), np.uint8)
         if rng.random() < 0.5:
             mask = cv2.dilate(mask, k, iterations=1)
@@ -135,26 +147,27 @@ def _render_char_mask(
     return mask[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
 
 
-def train_char_ocr(save_path: Path = CHAR_MODEL_PATH, epochs: int = 16) -> dict:
+def train_char_ocr(save_path: Path = CHAR_MODEL_PATH, epochs: int = 24) -> dict:
     """Generate synthetic glyph dataset and train the custom PyTorch CNN."""
     rng = random.Random(42)
     torch.manual_seed(42)
     np.random.seed(42)
 
-    sizes = (11, 13, 16, 20, 24, 28, 34, 40)
+    sizes = (12, 15, 18, 22, 26, 32, 38)
     fonts = _load_fonts(sizes)
     logger.info("Loaded %d font/size variants for PyTorch CNN OCR training.", len(fonts))
 
     masks: list[np.ndarray] = []
     labels: list[str] = []
 
+    aug_per_font = 6 if len(fonts) >= 24 else 7
     for ch in CHAR_VOCAB:
         for font in fonts:
             clean = _render_char_mask(ch, font, rng, augment=False)
             if clean is not None:
                 masks.append(clean)
                 labels.append(ch)
-            for _ in range(7):
+            for _ in range(aug_per_font):
                 aug = _render_char_mask(ch, font, rng, augment=True)
                 if aug is not None:
                     masks.append(aug)
@@ -475,20 +488,20 @@ def _build_field_training_corpus() -> tuple[list[str], list[str]]:
     for i in range(180):
         price = f"{rng.randint(10, 1999)}.{rng.choice(['00', '50'])}"
         cur = rng.choice(["Rs.", "₹", "INR", "Rs"])
-        prefix = rng.choice(["Maximum Retail Price:", "MRP:", "M.R.P.", "MRP", "Retail Sale Price:", "M.R.P. Rs."])
+        prefix = rng.choice(["Maximum Retail Price:", "MRP:", "M.R.P.", "MRP", "Retail Sale Price:", "M.R.P. Rs.", "M.R.P. (Incl. of all taxes):"])
         suffix = rng.choice(["", " (inclusive of all taxes)", " (incl. of all taxes)", "/-"])
         add(DF.RETAIL_SALE_PRICE.value, [f"{prefix} {cur} {price}{suffix}"])
 
         qty = rng.choice(quantities)
-        qpref = rng.choice(["Net Quantity:", "Net Qty:", "Net Wt:", "Net Wt.", "Net Weight:", "Quantity:", "Net Content:"])
+        qpref = rng.choice(["Net Quantity:", "Net Qty:", "Net Wt:", "Net Wt.", "Net Weight:", "Quantity:", "Net Content:", "Net Wt / Vol:"])
         add(DF.NET_QUANTITY.value, [f"{qpref} {qty}"])
 
         usp = f"{rng.uniform(0.2, 15.0):.2f}"
         unit = rng.choice(["g", "ml", "kg", "unit"])
-        add(DF.UNIT_SALE_PRICE.value, [f"Unit Sale Price: Rs. {usp} per {unit}", f"USP: ₹{usp}/{unit}"])
+        add(DF.UNIT_SALE_PRICE.value, [f"Unit Sale Price: Rs. {usp} per {unit}", f"USP: ₹{usp}/{unit}", f"USP Rs.{usp}/{unit}"])
 
         comp = rng.choice(companies)
-        mpref = rng.choice(["Manufactured by:", "Mfd by:", "Mfg by:", "Mfd. by:", "Marketed by:"])
+        mpref = rng.choice(["Manufactured by:", "Mfd by:", "Mfg by:", "Mfd. by:", "Marketed by:", "Mktd. by:"])
         add(DF.MANUFACTURER_NAME.value, [f"{mpref} {comp}"])
         if rng.random() < 0.75:
             estate, pmin, pmax = rng.choice(addr_estates)
@@ -498,14 +511,14 @@ def _build_field_training_corpus() -> tuple[list[str], list[str]]:
             add(DF.MANUFACTURER_ADDRESS.value, [f"{apref} {anum}, {estate} {pin}"])
         else:
             add(DF.MANUFACTURER_ADDRESS.value, [rng.choice(cities)])
-        add(DF.PACKER_NAME.value, [f"{rng.choice(['Packed by:', 'Pkd by:', 'Pkd. by:'])} {comp}"])
+        add(DF.PACKER_NAME.value, [f"{rng.choice(['Packed by:', 'Pkd by:', 'Pkd. by:', 'Pkgd. by:'])} {comp}"])
         add(DF.IMPORTER_NAME.value, [f"{rng.choice(['Imported by:', 'Imported & Marketed by:'])} {comp}"])
 
         mo = f"{rng.randint(1, 12):02d}"
         yr = rng.randint(2024, 2027)
-        dpref = rng.choice(["Mfg Date:", "Date of Manufacture:", "Mfd:", "Manufactured on:", "Mfg. Date:"])
+        dpref = rng.choice(["Mfg Date:", "Date of Manufacture:", "Mfd:", "Manufactured on:", "Mfg. Date:", "DOM:"])
         add(DF.MANUFACTURE_DATE.value, [f"{dpref} {rand_date(2024, 2027)}"])
-        add(DF.PACKING_DATE.value, [f"{rng.choice(['Pkd Date:', 'Packed on:', 'Date of Packing:', 'Pkd:'])} {rand_date(2024, 2027)}"])
+        add(DF.PACKING_DATE.value, [f"{rng.choice(['Pkd Date:', 'Packed on:', 'Date of Packing:', 'Pkd:', 'DOP:'])} {rand_date(2024, 2027)}"])
         imp_pref = rng.choice([
             "Date of Import:", "Import Date:", "Imported on:",
             "Date of Imp.:", "Imp. Date:", "DOI:", "Month & Year of Import:",
@@ -515,6 +528,7 @@ def _build_field_training_corpus() -> tuple[list[str], list[str]]:
         bb = rng.choice([
             f"Best Before: {rng.randint(6, 24)} months from date of packaging",
             f"Best Before: {mo}/{yr + 1}",
+            f"BB: {mo}/{yr + 1}",
             f"Use By: {mo}/{yr + 1}",
             f"Expiry Date: {mo}/{yr + 1}",
             f"Best before {rng.randint(3, 18)} months from mfg",
@@ -612,8 +626,8 @@ def train_field_retriever(save_path: Path = FIELD_MODEL_PATH) -> dict:
             "char_tfidf",
             TfidfVectorizer(
                 analyzer="char_wb",
-                ngram_range=(2, 5),
-                max_features=25000,
+                ngram_range=(2, 6),
+                max_features=35000,
                 sublinear_tf=True,
             ),
         ),
@@ -622,7 +636,7 @@ def train_field_retriever(save_path: Path = FIELD_MODEL_PATH) -> dict:
             TfidfVectorizer(
                 analyzer="word",
                 ngram_range=(1, 3),
-                max_features=12000,
+                max_features=15000,
                 sublinear_tf=True,
             ),
         ),
@@ -634,7 +648,7 @@ def train_field_retriever(save_path: Path = FIELD_MODEL_PATH) -> dict:
             "clf",
             LogisticRegression(
                 max_iter=1500,
-                C=8.0,
+                C=10.0,
                 random_state=42,
             ),
         ),
